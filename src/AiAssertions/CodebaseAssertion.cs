@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AiAssertions.Core.Abstractions;
 using AiAssertions.Core.Agent;
 using AiAssertions.Core.Assertions;
@@ -10,6 +11,8 @@ namespace AiAssertions;
 /// </summary>
 public sealed class CodebaseAssertion
 {
+    private static readonly JsonSerializerOptions ExecutionTraceJsonOptions = new(JsonSerializerDefaults.Web);
+
     private readonly IToolCallingClient _client;
     private readonly IReadOnlyList<string> _includedPaths;
     private readonly IReadOnlyList<string> _includedTypes;
@@ -21,10 +24,11 @@ public sealed class CodebaseAssertion
     private readonly bool _conversationCompactionEnabled;
     private readonly int _recentToolCallTurns;
     private readonly int _maxCompactedToolResultChars;
-    private readonly Func<IReadOnlyList<AiChatMessage>, IReadOnlyList<AiChatMessage>>? _conversationCompactor;
+    private readonly int _maxCompactedStateChars;
     private readonly double _minimumFalseConfidence;
     private readonly double _minimumTrueConfidence;
     private readonly TimeSpan _timeout;
+    private readonly bool _executionTraceEnabled;
 
     internal CodebaseAssertion(IToolCallingClient client, AiAssertDefaults defaults)
         : this(
@@ -40,9 +44,10 @@ public sealed class CodebaseAssertion
             defaults.ConversationCompactionEnabled,
             defaults.RecentToolCallTurns,
             defaults.MaxCompactedToolResultChars,
-            defaults.ConversationCompactor,
+            defaults.MaxCompactedStateChars,
             defaults.MinimumTrueConfidence,
-            defaults.MinimumFalseConfidence)
+            defaults.MinimumFalseConfidence,
+            defaults.ExecutionTraceEnabled)
     {
     }
 
@@ -59,9 +64,10 @@ public sealed class CodebaseAssertion
         bool conversationCompactionEnabled,
         int recentToolCallTurns,
         int maxCompactedToolResultChars,
-        Func<IReadOnlyList<AiChatMessage>, IReadOnlyList<AiChatMessage>>? conversationCompactor,
+        int maxCompactedStateChars,
         double minimumTrueConfidence,
-        double minimumFalseConfidence)
+        double minimumFalseConfidence,
+        bool executionTraceEnabled)
     {
         _client = client;
         _includedPaths = includedPaths;
@@ -75,9 +81,10 @@ public sealed class CodebaseAssertion
         _conversationCompactionEnabled = conversationCompactionEnabled;
         _recentToolCallTurns = recentToolCallTurns;
         _maxCompactedToolResultChars = maxCompactedToolResultChars;
-        _conversationCompactor = conversationCompactor;
+        _maxCompactedStateChars = maxCompactedStateChars;
         _minimumTrueConfidence = minimumTrueConfidence;
         _minimumFalseConfidence = minimumFalseConfidence;
+        _executionTraceEnabled = executionTraceEnabled;
     }
 
     /// <summary>
@@ -123,6 +130,10 @@ public sealed class CodebaseAssertion
     /// This is a best-effort limit based on the configured token estimator. Tool definitions and provider-specific
     /// request overhead are not included.
     /// </para>
+    /// <para>
+    /// This overload preserves an estimator inherited from global configuration. Use the overload with an explicit
+    /// <see langword="null"/> estimator to select the built-in approximation.
+    /// </para>
     /// </remarks>
     /// <param name="maxTokens">The approximate message-token limit for each model request.</param>
     /// <returns>A new assertion builder with the token limit configured.</returns>
@@ -135,34 +146,34 @@ public sealed class CodebaseAssertion
     }
 
     /// <summary>
-    /// <para>
-    /// <c>EXPERIMENTAL</c>
-    /// </para>
-    /// Sets the function used to estimate the token count of messages before each model request.
+    /// Limits the approximate number of message tokens sent with each model request and selects the token estimator.
     /// </summary>
-    /// <remarks>
-    /// The returned estimate is compared with the limit configured by
-    /// <see cref="WithApproximateTokenLimit(int)"/>. Tool definitions and provider-specific request overhead are not
-    /// passed to the estimator.
-    /// </remarks>
+    /// <param name="maxTokens">The approximate message-token limit for each model request.</param>
     /// <param name="tokenEstimator">
-    /// A function that receives the selected request messages and returns their estimated token count.
+    /// A custom token estimator, or <see langword="null"/> to explicitly use the built-in approximation.
     /// </param>
-    /// <returns>A new assertion builder with the token estimator configured.</returns>
-    public CodebaseAssertion WithTokenEstimator(Func<IReadOnlyList<AiChatMessage>, int> tokenEstimator)
+    /// <returns>A new assertion builder with the token limit and estimator configured.</returns>
+    public CodebaseAssertion WithApproximateTokenLimit(
+        int maxTokens,
+        Func<IReadOnlyList<AiChatMessage>, int>? tokenEstimator)
     {
-        ArgumentNullException.ThrowIfNull(tokenEstimator);
+        if (maxTokens <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxTokens), "Token limit must be positive.");
 
-        return Clone(requestTokenEstimator: tokenEstimator);
+        return Clone(
+            maxRequestTokens: maxTokens,
+            requestTokenEstimator: tokenEstimator,
+            resetRequestTokenEstimator: tokenEstimator is null);
     }
 
     /// <summary>
-    /// Disables the default summarization of older conversation history.
+    /// Disables adaptive checkpointing of older conversation history.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// By default, older tool calls and results are summarized and truncated while recent tool-call turns are kept unchanged.
-    /// Disabling compaction sends the complete history to the model.
+    /// By default, history is kept intact until it approaches the configured budget. The model then creates a semantic
+    /// checkpoint while recent tool-call turns are kept unchanged. Disabling compaction sends the complete history to
+    /// the model and prevents checkpoint requests.
     /// </para>
     /// <para>
     /// If <see cref="WithApproximateTokenLimit(int)"/> is configured, older messages may still be omitted to satisfy
@@ -171,33 +182,35 @@ public sealed class CodebaseAssertion
     /// </remarks>
     /// <returns>A new assertion builder with conversation compaction disabled.</returns>
     public CodebaseAssertion WithoutConversationCompaction() =>
-        Clone(conversationCompactionEnabled: false, resetConversationCompactor: true);
+        Clone(conversationCompactionEnabled: false);
 
     /// <summary>
-    /// Replaces the default conversation compactor with a function that selects the messages sent with each model
-    /// request.
+    /// Configures adaptive conversation checkpointing.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The function receives the complete conversation accumulated so far. It may summarize, remove, or reorder
-    /// messages, but should preserve enough context for the model to continue the assertion.
-    /// </para>
-    /// <para>
-    /// If <see cref="WithApproximateTokenLimit(int)"/> is configured, its limit is applied after this function.
-    /// </para>
-    /// </remarks>
-    /// <param name="conversationCompactor">
-    /// A function that receives the complete conversation and returns the messages for the next model request.
-    /// </param>
-    /// <returns>A new assertion builder with a custom conversation compactor configured.</returns>
-    public CodebaseAssertion WithConversationCompactor(Func<IReadOnlyList<AiChatMessage>, IReadOnlyList<AiChatMessage>> conversationCompactor)
+    /// <param name="options">Checkpointing options.</param>
+    /// <returns>A new assertion builder with conversation checkpointing configured.</returns>
+    public CodebaseAssertion WithConversationCompaction(ConversationCompactionOptions options)
     {
-        ArgumentNullException.ThrowIfNull(conversationCompactor);
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
 
         return Clone(
             conversationCompactionEnabled: true,
-            conversationCompactor: conversationCompactor);
+            recentToolCallTurns: options.RecentToolCallTurns,
+            maxCompactedStateChars: options.MaxCheckpointChars);
     }
+
+    /// <summary>
+    /// Enables collection of a complete execution trace for this assertion run.
+    /// </summary>
+    /// <remarks>
+    /// Trace collection is disabled by default. Enabling it may increase execution time
+    /// and memory usage.
+    /// Traces may contain sensitive codebase data.
+    /// </remarks>
+    /// <returns>A new assertion builder with execution-trace collection enabled.</returns>
+    public CodebaseAssertion WithExecutionTrace() =>
+        Clone(executionTraceEnabled: true);
 
     /// <summary>
     /// Sets the minimum confidence required for both passing and failing verdicts.
@@ -255,7 +268,7 @@ public sealed class CodebaseAssertion
     public CodebaseAssertion IncludeType(string typeName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(typeName);
-        
+
         return Clone(includedTypes: [.. _includedTypes, typeName]);
     }
 
@@ -319,9 +332,10 @@ public sealed class CodebaseAssertion
             ConversationCompactionEnabled = _conversationCompactionEnabled,
             RecentToolCallTurns = _recentToolCallTurns,
             MaxCompactedToolResultChars = _maxCompactedToolResultChars,
-            ConversationCompactor = _conversationCompactor,
+            MaxCompactedStateChars = _maxCompactedStateChars,
             MinimumTrueConfidence = _minimumTrueConfidence,
-            MinimumFalseConfidence = _minimumFalseConfidence
+            MinimumFalseConfidence = _minimumFalseConfidence,
+            ExecutionTraceEnabled = _executionTraceEnabled
         })
             .EvaluateAsync(requirement, cancellationToken)
             .ConfigureAwait(false);
@@ -351,7 +365,10 @@ public sealed class CodebaseAssertion
                     Description = evidence.Description,
                     ExpectedLocation = evidence.ExpectedLocation
                 })
-                .ToArray()
+                .ToArray(),
+            ExecutionTrace = result.ExecutionTrace is null
+                ? null
+                : ToExecutionTrace(result.ExecutionTrace, result, verdict, comment)
         };
     }
 
@@ -366,18 +383,18 @@ public sealed class CodebaseAssertion
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         var extension = Path.GetExtension(path);
-        
+
         if (!extension.Equals(".txt", StringComparison.OrdinalIgnoreCase)
             && !extension.Equals(".md", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Requirement file must have .txt or .md extension.", nameof(path));
 
         var fullPath = Path.GetFullPath(path);
-        
+
         if (!File.Exists(fullPath))
             throw new FileNotFoundException("Requirement file was not found.", fullPath);
 
         var requirement = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
-        
+
         ArgumentException.ThrowIfNullOrWhiteSpace(requirement, nameof(path));
 
         return requirement;
@@ -390,13 +407,14 @@ public sealed class CodebaseAssertion
         int? maxToolIterations = null,
         int? maxRequestTokens = null,
         Func<IReadOnlyList<AiChatMessage>, int>? requestTokenEstimator = null,
+        bool resetRequestTokenEstimator = false,
         bool? conversationCompactionEnabled = null,
         int? recentToolCallTurns = null,
         int? maxCompactedToolResultChars = null,
-        Func<IReadOnlyList<AiChatMessage>, IReadOnlyList<AiChatMessage>>? conversationCompactor = null,
-        bool resetConversationCompactor = false,
+        int? maxCompactedStateChars = null,
         double? minimumTrueConfidence = null,
-        double? minimumFalseConfidence = null) =>
+        double? minimumFalseConfidence = null,
+        bool? executionTraceEnabled = null) =>
         new(
             _client,
             includedPaths ?? _includedPaths,
@@ -406,13 +424,14 @@ public sealed class CodebaseAssertion
             timeout ?? _timeout,
             maxToolIterations ?? _maxToolIterations,
             maxRequestTokens ?? _maxRequestTokens,
-            requestTokenEstimator ?? _requestTokenEstimator,
+            resetRequestTokenEstimator ? null : requestTokenEstimator ?? _requestTokenEstimator,
             conversationCompactionEnabled ?? _conversationCompactionEnabled,
             recentToolCallTurns ?? _recentToolCallTurns,
             maxCompactedToolResultChars ?? _maxCompactedToolResultChars,
-            resetConversationCompactor ? null : conversationCompactor ?? _conversationCompactor,
+            maxCompactedStateChars ?? _maxCompactedStateChars,
             minimumTrueConfidence ?? _minimumTrueConfidence,
-            minimumFalseConfidence ?? _minimumFalseConfidence);
+            minimumFalseConfidence ?? _minimumFalseConfidence,
+            executionTraceEnabled ?? _executionTraceEnabled);
 
     private CodebaseAssertionVerdict ToVerdict(AiAssertionResult result)
     {
@@ -428,6 +447,178 @@ public sealed class CodebaseAssertion
             ? CodebaseAssertionVerdict.Failed
             : CodebaseAssertionVerdict.NotDetermined;
     }
+
+    private static CodebaseAssertionExecutionTraceEntry ToExecutionTraceEntry(AiAssertionExecutionTraceEntry entry)
+    {
+        using var document = JsonDocument.Parse(entry.PayloadJson);
+        var payload = document.RootElement;
+
+        return entry.Kind switch
+        {
+            AiAssertionExecutionTraceEntryKind.ModelExchange => CreateModelExchangeTraceEntry(entry, payload),
+            AiAssertionExecutionTraceEntryKind.ConversationCompactionModelExchange =>
+                CreateCompactionModelExchangeTraceEntry(entry, payload),
+            AiAssertionExecutionTraceEntryKind.ConversationCompaction =>
+                CreateConversationCompactionTraceEntry(entry, payload),
+            AiAssertionExecutionTraceEntryKind.ToolExecution => CreateToolExecutionTraceEntry(entry, payload),
+            AiAssertionExecutionTraceEntryKind.ModelVerdictReceived =>
+                CreateModelVerdictReceivedTraceEntry(entry, payload),
+            _ => throw new ArgumentOutOfRangeException(nameof(entry), entry.Kind, "Unknown execution trace entry kind.")
+        };
+    }
+
+    private CodebaseAssertionExecutionTrace ToExecutionTrace(
+        AiAssertionExecutionTrace trace,
+        AiAssertionResult result,
+        CodebaseAssertionVerdict verdict,
+        string comment)
+    {
+        var entries = trace.Entries.Select(ToExecutionTraceEntry).ToList();
+        var completedAtUtc = DateTimeOffset.UtcNow;
+        var modelVerdictReceived = trace.Entries.Any(
+            entry => entry.Kind == AiAssertionExecutionTraceEntryKind.ModelVerdictReceived);
+        double? appliedConfidenceThreshold = modelVerdictReceived && result.IsConclusive
+            ? result.Passed ? _minimumTrueConfidence : _minimumFalseConfidence
+            : null;
+        var decision = GetFinalVerdictDecision(modelVerdictReceived, result.IsConclusive, verdict);
+        entries.Add(new CodebaseAssertionFinalVerdictTraceEntry
+        {
+            Sequence = entries.Count + 1,
+            StartedAtUtc = completedAtUtc,
+            Duration = TimeSpan.Zero,
+            Verdict = verdict,
+            Confidence = result.Confidence,
+            ModelVerdictReceived = modelVerdictReceived,
+            ModelPassed = modelVerdictReceived ? result.Passed : null,
+            ModelIsConclusive = modelVerdictReceived ? result.IsConclusive : null,
+            AppliedConfidenceThreshold = appliedConfidenceThreshold,
+            Decision = decision,
+            Comment = comment
+        });
+
+        return new CodebaseAssertionExecutionTrace
+        {
+            StartedAtUtc = trace.StartedAtUtc,
+            CompletedAtUtc = completedAtUtc,
+            Duration = completedAtUtc - trace.StartedAtUtc,
+            Entries = entries
+        };
+    }
+
+    private static CodebaseAssertionFinalVerdictDecision GetFinalVerdictDecision(
+        bool modelVerdictReceived,
+        bool modelIsConclusive,
+        CodebaseAssertionVerdict verdict)
+    {
+        if (!modelVerdictReceived)
+            return CodebaseAssertionFinalVerdictDecision.NoModelVerdict;
+
+        if (!modelIsConclusive)
+            return CodebaseAssertionFinalVerdictDecision.ModelInconclusive;
+
+        return verdict == CodebaseAssertionVerdict.NotDetermined
+            ? CodebaseAssertionFinalVerdictDecision.BelowConfidenceThreshold
+            : CodebaseAssertionFinalVerdictDecision.Accepted;
+    }
+
+    private static CodebaseAssertionModelExchangeTraceEntry CreateModelExchangeTraceEntry(
+        AiAssertionExecutionTraceEntry entry,
+        JsonElement payload) =>
+        new()
+        {
+            Sequence = entry.Sequence,
+            StartedAtUtc = entry.StartedAtUtc,
+            Duration = entry.Duration,
+            Request = DeserializeRequiredTraceProperty<AiToolRequest>(payload, "request"),
+            RequestMetadata = DeserializeOptionalTraceProperty<AiModelRequestMetadata>(payload, "requestMetadata"),
+            Response = DeserializeOptionalTraceProperty<AiToolResponse>(payload, "response"),
+            Error = GetOptionalTraceString(payload, "error")
+        };
+
+    private static CodebaseAssertionCompactionModelExchangeTraceEntry CreateCompactionModelExchangeTraceEntry(
+        AiAssertionExecutionTraceEntry entry,
+        JsonElement payload) =>
+        new()
+        {
+            Sequence = entry.Sequence,
+            StartedAtUtc = entry.StartedAtUtc,
+            Duration = entry.Duration,
+            Request = DeserializeRequiredTraceProperty<AiTextRequest>(payload, "request"),
+            RequestMetadata = DeserializeOptionalTraceProperty<AiModelRequestMetadata>(payload, "requestMetadata"),
+            Response = DeserializeOptionalTraceProperty<AiTextResponse>(payload, "response"),
+            Error = GetOptionalTraceString(payload, "error")
+        };
+
+    private static CodebaseAssertionConversationCompactionTraceEntry CreateConversationCompactionTraceEntry(
+        AiAssertionExecutionTraceEntry entry,
+        JsonElement payload) =>
+        new()
+        {
+            Sequence = entry.Sequence,
+            StartedAtUtc = entry.StartedAtUtc,
+            Duration = entry.Duration,
+            Iteration = payload.GetProperty("iteration").GetInt32(),
+            Revision = payload.GetProperty("revision").GetInt32(),
+            CompactedThroughMessageIndex = payload.GetProperty("compacted_through_message_index").GetInt32(),
+            RemovedMessageCount = payload.GetProperty("removed_message_count").GetInt32(),
+            SemanticSummary = GetRequiredTraceString(payload, "semantic_summary")
+        };
+
+    private static CodebaseAssertionToolExecutionTraceEntry CreateToolExecutionTraceEntry(
+        AiAssertionExecutionTraceEntry entry,
+        JsonElement payload) =>
+        new()
+        {
+            Sequence = entry.Sequence,
+            StartedAtUtc = entry.StartedAtUtc,
+            Duration = entry.Duration,
+            ToolCallId = GetRequiredTraceString(payload, "tool_call_id"),
+            ToolName = entry.Name,
+            Arguments = payload.GetProperty("arguments").Clone(),
+            Result = GetOptionalTraceElement(payload, "result"),
+            CacheHit = payload.TryGetProperty("cache_hit", out var cacheHit) && cacheHit.GetBoolean(),
+            Error = GetOptionalTraceString(payload, "error")
+        };
+
+    private static CodebaseAssertionModelVerdictReceivedTraceEntry CreateModelVerdictReceivedTraceEntry(
+        AiAssertionExecutionTraceEntry entry,
+        JsonElement payload) =>
+        new()
+        {
+            Sequence = entry.Sequence,
+            StartedAtUtc = entry.StartedAtUtc,
+            Duration = entry.Duration,
+            Passed = payload.GetProperty("passed").GetBoolean(),
+            Confidence = payload.GetProperty("confidence").GetDouble(),
+            IsConclusive = payload.GetProperty("isConclusive").GetBoolean(),
+            Reason = GetRequiredTraceString(payload, "reason"),
+            ParsingError = GetOptionalTraceString(payload, "parsingError")
+        };
+
+    private static T DeserializeRequiredTraceProperty<T>(JsonElement payload, string propertyName)
+        where T : class =>
+        payload.GetProperty(propertyName).Deserialize<T>(ExecutionTraceJsonOptions)
+        ?? throw new JsonException($"Execution trace property '{propertyName}' was null.");
+
+    private static T? DeserializeOptionalTraceProperty<T>(JsonElement payload, string propertyName)
+        where T : class =>
+        payload.TryGetProperty(propertyName, out var value) && value.ValueKind != JsonValueKind.Null
+            ? value.Deserialize<T>(ExecutionTraceJsonOptions)
+            : null;
+
+    private static JsonElement? GetOptionalTraceElement(JsonElement payload, string propertyName) =>
+        payload.TryGetProperty(propertyName, out var value) && value.ValueKind != JsonValueKind.Null
+            ? value.Clone()
+            : null;
+
+    private static string GetRequiredTraceString(JsonElement payload, string propertyName) =>
+        payload.GetProperty(propertyName).GetString()
+        ?? throw new JsonException($"Execution trace property '{propertyName}' was null.");
+
+    private static string? GetOptionalTraceString(JsonElement payload, string propertyName) =>
+        payload.TryGetProperty(propertyName, out var value) && value.ValueKind != JsonValueKind.Null
+            ? value.GetString()
+            : null;
 
     private static void ValidateConfidence(double value, string parameterName)
     {

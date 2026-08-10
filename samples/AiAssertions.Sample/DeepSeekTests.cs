@@ -8,7 +8,6 @@ public class DeepSeekTests
     {
         var apiKey = Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")
                      ?? throw new InvalidOperationException("Set DEEPSEEK_API_KEY before running DeepSeek sample tests.");
-        
         AiAssert
             .Configure(
                 DeepSeekClientFactory.Create(
@@ -18,6 +17,7 @@ public class DeepSeekTests
                         Model = DeepSeekModel.V4Pro
                     }))
             .WithDefaultTimeout(TimeSpan.FromMinutes(3))
+            .WithGlobalExecutionTrace()
             .WithGlobalConfidenceTolerance(0.75);
     }
 

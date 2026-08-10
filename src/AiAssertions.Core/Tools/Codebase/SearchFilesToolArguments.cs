@@ -10,6 +10,15 @@ internal sealed class SearchFilesToolArguments
     [JsonPropertyName("extension")]
     public string? Extension { get; init; }
 
+    [JsonPropertyName("glob")]
+    public string? Glob { get; init; }
+
+    [JsonPropertyName("include_ignored")]
+    public bool IncludeIgnored { get; init; }
+
     [JsonPropertyName("max_results")]
     public int? MaxResults { get; init; }
+
+    [JsonPropertyName("offset")]
+    public int? Offset { get; init; }
 }
