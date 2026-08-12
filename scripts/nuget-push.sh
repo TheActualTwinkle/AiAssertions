@@ -16,6 +16,7 @@ PROJECTS=(
   "src/AiAssertions.Anthropic/AiAssertions.Anthropic.csproj"
   "src/AiAssertions.Gemini/AiAssertions.Gemini.csproj"
   "src/AiAssertions.Grok/AiAssertions.Grok.csproj"
+  "src/AiAssertions.Roslyn/AiAssertions.Roslyn.csproj"
 )
 
 PROPS_VERSION="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$ROOT_DIR/Directory.Build.props" | head -n 1)"
@@ -81,6 +82,9 @@ PACKAGES=(
   "$OUTPUT_DIR/AiAssertions.Gemini.$VERSION.snupkg"
   "$OUTPUT_DIR/AiAssertions.Grok.$VERSION.nupkg"
   "$OUTPUT_DIR/AiAssertions.Grok.$VERSION.snupkg"
+  
+  "$OUTPUT_DIR/AiAssertions.Roslyn.$VERSION.nupkg"
+  "$OUTPUT_DIR/AiAssertions.Roslyn.$VERSION.snupkg"
 )
 
 echo "Packages to push:"
