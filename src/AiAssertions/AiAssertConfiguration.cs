@@ -1,4 +1,5 @@
 using AiAssertions.Core.Models;
+using AiAssertions.Core.Tools.Abstractions;
 
 namespace AiAssertions;
 
@@ -135,15 +136,12 @@ public sealed class AiAssertConfiguration
         ArgumentException.ThrowIfNullOrWhiteSpace(additionalSystemPrompt);
 
         var defaults = _getDefaults();
-        var prompt = string.IsNullOrWhiteSpace(defaults.AdditionalSystemPrompt)
-            ? additionalSystemPrompt
-            : string.Concat(
-                defaults.AdditionalSystemPrompt.TrimEnd(),
-                Environment.NewLine,
-                Environment.NewLine,
-                additionalSystemPrompt.Trim());
-
-        _setDefaults(defaults with { AdditionalSystemPrompt = prompt });
+        _setDefaults(defaults with
+        {
+            AdditionalSystemPrompt = AppendAdditionalSystemPrompt(
+                defaults.AdditionalSystemPrompt,
+                additionalSystemPrompt)
+        });
 
         return this;
     }
@@ -203,6 +201,23 @@ public sealed class AiAssertConfiguration
     }
 
     /// <summary>
+    /// Adds tools that will be available to all subsequent codebase assertions.
+    /// </summary>
+    /// <remarks>
+    /// A tool name can be registered only once, including names used by built-in codebase tools.
+    /// </remarks>
+    /// <param name="tools">The tools to add globally.</param>
+    /// <returns>The same configuration builder.</returns>
+    public AiAssertConfiguration WithGlobalTools(params IAiTool[] tools)
+    {
+        var defaults = _getDefaults();
+        var additionalTools = CodebaseAssertion.ValidateAndAppendTools(defaults.AdditionalTools, tools);
+        _setDefaults(defaults with { AdditionalTools = additionalTools });
+
+        return this;
+    }
+
+    /// <summary>
     /// Sets the default minimum confidence required for both passing and failing verdicts.
     /// </summary>
     /// <param name="minimumConfidence">The minimum confidence value between 0 and 1.</param>
@@ -236,4 +251,13 @@ public sealed class AiAssertConfiguration
         if (value is < 0 or > 1)
             throw new ArgumentOutOfRangeException(parameterName, "Confidence must be between 0 and 1.");
     }
+
+    private static string AppendAdditionalSystemPrompt(string? existingPrompt, string additionalSystemPrompt) =>
+        string.IsNullOrWhiteSpace(existingPrompt)
+            ? additionalSystemPrompt.Trim()
+            : string.Concat(
+                existingPrompt.TrimEnd(),
+                Environment.NewLine,
+                Environment.NewLine,
+                additionalSystemPrompt.Trim());
 }

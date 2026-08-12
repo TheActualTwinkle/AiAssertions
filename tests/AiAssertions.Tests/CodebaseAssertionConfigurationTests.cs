@@ -84,6 +84,20 @@ public sealed class CodebaseAssertionConfigurationTests
         act.Should().Throw<ArgumentNullException>().WithParameterName("options");
     }
 
+    [Fact]
+    public void WithTools_WhenToolIsAlreadyConfigured_ShouldThrow()
+    {
+        var tool = new CountingTool();
+        var assertion = CreateAssertion(new RecordingToolCallingClient(VerdictResponse()))
+            .WithTools(tool);
+
+        var act = () => assertion.WithTools(tool);
+
+        act.Should().Throw<ArgumentException>()
+            .WithParameterName("tools")
+            .WithMessage("*'counting' is already configured*");
+    }
+
     [Theory]
     [InlineData(0, 1, nameof(ConversationCompactionOptions.RecentToolCallTurns))]
     [InlineData(1, 0, nameof(ConversationCompactionOptions.MaxCheckpointChars))]

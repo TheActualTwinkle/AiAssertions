@@ -15,6 +15,7 @@
     <Project Path="src/AiAssertions.Grok/AiAssertions.Grok.csproj" />
     <Project Path="src/AiAssertions.OpenAi/AiAssertions.OpenAi.csproj" />
     <Project Path="src/AiAssertions.OpenRouter/AiAssertions.OpenRouter.csproj" />
+    <Project Path="src/AiAssertions.Roslyn/AiAssertions.Roslyn.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AiAssertions.Tests/AiAssertions.Tests.csproj" />

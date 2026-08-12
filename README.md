@@ -55,6 +55,7 @@ AiAssert
     .WithGlobalApproximateTokenLimit(32_000) // Optional: limit conversation tokens for all assertions.
     .WithGlobalExecutionTrace() // Optional: collect model, tool, compaction, and timing diagnostics.
     .WithGlobalAdditionalSystemPrompt("Prefer direct code evidence over inference.")
+    .WithGlobalTools(new BuildMetadataTool()) // Optional: expose custom tools to all assertions.
     // Confedence tolerance is a threshold for the model's confidence in its verdict. 
     // If the model returns a confidence below this threshold, the assertion fails.
     .WithGlobalConfidenceTolerance(0.85); // Optional: override default confidence tolerance for all assertions.
@@ -104,6 +105,64 @@ var result = await AiAssert
     .That("Students must never be able to modify their own marks.");
 ```
 
+## Add custom tools
+
+Codebase assertions include built-in tools for listing projects, finding and reading files, and searching text. You can expose additional tools.
+
+Implement `IAiTool` and return the result as JSON:
+
+```csharp
+using System.Text.Json;
+using AiAssertions.Core.Tools.Abstractions;
+
+public sealed class BuildMetadataTool : IAiTool
+{
+    public string Name => "get_build_metadata";
+
+    public string Description =>
+        "Returns the current build environment and repository root.";
+
+    public string ParametersJsonSchema =>
+        """{"type":"object","additionalProperties":false}""";
+
+    public ValueTask<string> ExecuteAsync(
+        string argumentsJson,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var result = JsonSerializer.Serialize(new
+        {
+            environment = Environment.GetEnvironmentVariable("BUILD_ENVIRONMENT") ?? "local",
+            codebase_root = context.CodebaseRoot
+        });
+
+        return ValueTask.FromResult(result);
+    }
+}
+```
+
+Register a tool for one assertion with `WithTools(...)`:
+
+```csharp
+var result = await AiAssert
+    .OnCodebase()
+    .WithTools(new BuildMetadataTool())
+    .That("Production builds must not enable development-only behavior.");
+```
+
+Or register it for all subsequent assertions with `WithGlobalTools(...)`:
+
+```csharp
+AiAssert
+    .Configure(modelClient)
+    .WithGlobalTools(new BuildMetadataTool());
+```
+
+> [!IMPORTANT]
+> Tool names must be non-empty and unique across built-in, global, and assertion-specific tools. Registering the same name twice throws an `ArgumentException`.
+
 ## Assert using requirements from a file
 
 Requirements can also be stored in `.txt` or `.md` files and used instead of `.That(...)`:
@@ -113,6 +172,14 @@ var result = await AiAssert
     .OnCodebase()
     .IncludeDirectory("SampleCode/Security")
     .AgainstRequirementFile("Requirements/password-registration.md");
+```
+
+Requirements exposed over HTTP can be used in the same way:
+
+```csharp
+var result = await AiAssert
+    .OnCodebase()
+    .AgainstRequirementUrl("https://example.com/requirements/password-registration.md");
 ```
 
 ## Make your custom AI model provider

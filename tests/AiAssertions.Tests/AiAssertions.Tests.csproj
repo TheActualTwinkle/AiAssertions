@@ -20,6 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/AiAssertions/AiAssertions.csproj" />
     <ProjectReference Include="../../src/AiAssertions.Anthropic/AiAssertions.Anthropic.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.Roslyn/AiAssertions.Roslyn.csproj" />
   </ItemGroup>
 
 </Project>

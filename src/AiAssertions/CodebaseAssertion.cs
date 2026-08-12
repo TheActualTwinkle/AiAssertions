@@ -3,6 +3,8 @@ using AiAssertions.Core.Abstractions;
 using AiAssertions.Core.Agent;
 using AiAssertions.Core.Assertions;
 using AiAssertions.Core.Models;
+using AiAssertions.Core.Tools.Abstractions;
+using AiAssertions.Core.Tools.Codebase;
 
 namespace AiAssertions;
 
@@ -12,10 +14,15 @@ namespace AiAssertions;
 public sealed class CodebaseAssertion
 {
     private static readonly JsonSerializerOptions ExecutionTraceJsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly HttpClient RequirementHttpClient = new()
+    {
+        Timeout = Timeout.InfiniteTimeSpan
+    };
 
     private readonly IToolCallingClient _client;
     private readonly IReadOnlyList<string> _includedPaths;
     private readonly IReadOnlyList<string> _includedTypes;
+    private readonly IReadOnlyList<IAiTool> _additionalTools;
     private readonly string? _systemPrompt;
     private readonly string? _additionalSystemPrompt;
     private readonly int _maxToolIterations;
@@ -35,6 +42,7 @@ public sealed class CodebaseAssertion
             client,
             [],
             [],
+            defaults.AdditionalTools,
             defaults.SystemPrompt,
             defaults.AdditionalSystemPrompt,
             defaults.Timeout,
@@ -55,6 +63,7 @@ public sealed class CodebaseAssertion
         IToolCallingClient client,
         IReadOnlyList<string> includedPaths,
         IReadOnlyList<string> includedTypes,
+        IReadOnlyList<IAiTool> additionalTools,
         string? systemPrompt,
         string? additionalSystemPrompt,
         TimeSpan timeout,
@@ -72,6 +81,7 @@ public sealed class CodebaseAssertion
         _client = client;
         _includedPaths = includedPaths;
         _includedTypes = includedTypes;
+        _additionalTools = additionalTools;
         _systemPrompt = systemPrompt;
         _additionalSystemPrompt = additionalSystemPrompt;
         _timeout = timeout;
@@ -212,6 +222,21 @@ public sealed class CodebaseAssertion
     public CodebaseAssertion WithExecutionTrace() =>
         Clone(executionTraceEnabled: true);
 
+    internal CodebaseAssertion WithAdditionalSystemPrompt(string additionalSystemPrompt)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(additionalSystemPrompt);
+
+        var prompt = string.IsNullOrWhiteSpace(_additionalSystemPrompt)
+            ? additionalSystemPrompt.Trim()
+            : string.Concat(
+                _additionalSystemPrompt.TrimEnd(),
+                Environment.NewLine,
+                Environment.NewLine,
+                additionalSystemPrompt.Trim());
+
+        return Clone(additionalSystemPrompt: prompt);
+    }
+
     /// <summary>
     /// Sets the minimum confidence required for both passing and failing verdicts.
     /// </summary>
@@ -273,6 +298,17 @@ public sealed class CodebaseAssertion
     }
 
     /// <summary>
+    /// Adds tools that the assertion agent can call in addition to the built-in codebase tools.
+    /// </summary>
+    /// <remarks>
+    /// A tool name can be registered only once across global, assertion-specific, and built-in tools.
+    /// </remarks>
+    /// <param name="tools">The tools to add.</param>
+    /// <returns>A new assertion builder with the tools configured.</returns>
+    public CodebaseAssertion WithTools(params IAiTool[] tools)
+        => Clone(additionalTools: ValidateAndAppendTools(_additionalTools, tools));
+
+    /// <summary>
     /// Evaluates whether the codebase satisfies the supplied natural-language requirement.
     /// </summary>
     /// <param name="requirement">The business or architectural requirement to evaluate.</param>
@@ -314,12 +350,87 @@ public sealed class CodebaseAssertion
         return await That(requirement, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Evaluates whether the codebase satisfies the natural-language requirement read from an HTTP or HTTPS URL.
+    /// </summary>
+    /// <param name="url">The absolute HTTP or HTTPS URL containing a text requirement.</param>
+    /// <returns>The assertion result, including verdict, confidence, comment, and evidence.</returns>
+    public Task<CodebaseAssertionResult> AgainstRequirementUrl(string url) =>
+        AgainstRequirementUrl(url, CancellationToken.None);
+
+    /// <summary>
+    /// Evaluates whether the codebase satisfies the natural-language requirement read from an HTTP or HTTPS URL.
+    /// </summary>
+    /// <param name="url">The absolute HTTP or HTTPS URL containing a text requirement.</param>
+    /// <param name="cancellationToken">A token used to cancel downloading and the assertion run.</param>
+    /// <returns>The assertion result, including verdict, confidence, comment, and evidence.</returns>
+    public async Task<CodebaseAssertionResult> AgainstRequirementUrl(
+        string url,
+        CancellationToken cancellationToken)
+    {
+        var startedAtUtc = DateTimeOffset.UtcNow;
+        var startedTimestamp = TimeProvider.System.GetTimestamp();
+        
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        
+        timeoutCts.CancelAfter(_timeout);
+
+        string requirement;
+        
+        try
+        {
+            requirement = await ReadRequirementUrlAsync(url, timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (
+            !cancellationToken.IsCancellationRequested
+            && timeoutCts.IsCancellationRequested)
+        {
+            return CreateTimeoutResult(_timeout, startedAtUtc);
+        }
+
+        var remainingTimeout = _timeout - TimeProvider.System.GetElapsedTime(startedTimestamp);
+        
+        if (remainingTimeout <= TimeSpan.Zero)
+            return CreateTimeoutResult(_timeout, startedAtUtc);
+
+        return await ExecuteAsync(requirement, remainingTimeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static IReadOnlyList<IAiTool> ValidateAndAppendTools(
+        IReadOnlyList<IAiTool> existingTools,
+        IAiTool[] tools)
+    {
+        ArgumentNullException.ThrowIfNull(tools);
+
+        var invalidTool = tools.FirstOrDefault(tool => string.IsNullOrWhiteSpace(tool.Name));
+        
+        if (invalidTool is not null)
+            throw new ArgumentException("Tool names cannot be empty.", nameof(tools));
+
+        var builtInTools = DefaultCodebaseTools.Create();
+        var result = existingTools.ToList();
+
+        foreach (var tool in tools)
+        {
+            var duplicate = builtInTools.Concat(result)
+                .FirstOrDefault(configured => configured.Name.Equals(tool.Name, StringComparison.Ordinal));
+
+            if (duplicate is not null)
+                throw new ArgumentException($"A tool named '{tool.Name}' is already configured.", nameof(tools));
+
+            result.Add(tool);
+        }
+
+        return result;
+    }
+    
     private async Task<CodebaseAssertionResult> ExecuteAsync(
         string requirement,
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        var result = await new CodebaseAssertionEngine(_client, options: new CodebaseAssertionOptions
+        var tools = DefaultCodebaseTools.Create().Concat(_additionalTools);
+        var result = await new CodebaseAssertionEngine(_client, tools, new CodebaseAssertionOptions
         {
             IncludedPaths = _includedPaths,
             IncludedTypes = _includedTypes,
@@ -340,6 +451,11 @@ public sealed class CodebaseAssertion
             .EvaluateAsync(requirement, cancellationToken)
             .ConfigureAwait(false);
 
+        return ToResult(result);
+    }
+
+    private CodebaseAssertionResult ToResult(AiAssertionResult result)
+    {
         var verdict = ToVerdict(result);
         var comment = result.Reason;
         if (verdict == CodebaseAssertionVerdict.NotDetermined && result.IsConclusive)
@@ -372,6 +488,31 @@ public sealed class CodebaseAssertion
         };
     }
 
+    private CodebaseAssertionResult CreateTimeoutResult(TimeSpan timeout, DateTimeOffset startedAtUtc)
+    {
+        var completedAtUtc = DateTimeOffset.UtcNow;
+        var result = new AiAssertionResult
+        {
+            Passed = false,
+            Confidence = 0,
+            Reason = $"Timed out after {timeout}.",
+            Evidence = [],
+            MissingEvidence = [],
+            IsConclusive = false,
+            ExecutionTrace = _executionTraceEnabled
+                ? new AiAssertionExecutionTrace
+                {
+                    StartedAtUtc = startedAtUtc,
+                    CompletedAtUtc = completedAtUtc,
+                    Duration = completedAtUtc - startedAtUtc,
+                    Entries = []
+                }
+                : null
+        };
+
+        return ToResult(result);
+    }
+
     private CodebaseAssertion IncludePath(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -400,9 +541,31 @@ public sealed class CodebaseAssertion
         return requirement;
     }
 
+    private static async Task<string> ReadRequirementUrlAsync(string url, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(url);
+
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || (!uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                && !uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Requirement URL must be an absolute HTTP or HTTPS URL.", nameof(url));
+
+        using var response = await RequirementHttpClient
+            .GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        
+        response.EnsureSuccessStatusCode();
+
+        var requirement = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        ArgumentException.ThrowIfNullOrWhiteSpace(requirement, nameof(url));
+
+        return requirement;
+    }
+
     private CodebaseAssertion Clone(
         IReadOnlyList<string>? includedPaths = null,
         IReadOnlyList<string>? includedTypes = null,
+        IReadOnlyList<IAiTool>? additionalTools = null,
         TimeSpan? timeout = null,
         int? maxToolIterations = null,
         int? maxRequestTokens = null,
@@ -414,13 +577,15 @@ public sealed class CodebaseAssertion
         int? maxCompactedStateChars = null,
         double? minimumTrueConfidence = null,
         double? minimumFalseConfidence = null,
-        bool? executionTraceEnabled = null) =>
+        bool? executionTraceEnabled = null,
+        string? additionalSystemPrompt = null) =>
         new(
             _client,
             includedPaths ?? _includedPaths,
             includedTypes ?? _includedTypes,
+            additionalTools ?? _additionalTools,
             _systemPrompt,
-            _additionalSystemPrompt,
+            additionalSystemPrompt ?? _additionalSystemPrompt,
             timeout ?? _timeout,
             maxToolIterations ?? _maxToolIterations,
             maxRequestTokens ?? _maxRequestTokens,

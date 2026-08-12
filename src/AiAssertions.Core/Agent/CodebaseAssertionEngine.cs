@@ -133,7 +133,7 @@ internal sealed class CodebaseAssertionEngine
     {
         var workingDirectory = _options.WorkingDirectory ?? Directory.GetCurrentDirectory();
         var codebaseRoot = PathSafety.DiscoverRoot(workingDirectory);
-        var context = new ToolExecutionContext(workingDirectory, codebaseRoot);
+        await using var context = new ToolExecutionContext(workingDirectory, codebaseRoot);
         var userMessage = await BuildUserMessageAsync(requirement, codebaseRoot, cancellationToken).ConfigureAwait(false);
 
         var messages = new List<AiChatMessage>

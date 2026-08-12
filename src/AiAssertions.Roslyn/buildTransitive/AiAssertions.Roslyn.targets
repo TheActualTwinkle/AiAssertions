@@ -1,0 +1,29 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Target Name="AiAssertionsRoslynExcludeMSBuildRuntimeAssets"
+          AfterTargets="ResolvePackageAssets"
+          BeforeTargets="EnsureMSBuildAssembliesNotCopied">
+    <ItemGroup>
+      <RuntimeCopyLocalItems Remove="@(RuntimeCopyLocalItems->WithMetadataValue('NuGetPackageId', 'Microsoft.Build.Framework'))" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="AiAssertionsRoslynCopyWorkerHostFiles" AfterTargets="Build">
+    <ItemGroup>
+      <_AiAssertionsRoslynWorkerHostFile Include="$(MSBuildThisFileDirectory)..\lib\net10.0\AiAssertions.Roslyn.deps.json" />
+      <_AiAssertionsRoslynWorkerHostFile Include="$(MSBuildThisFileDirectory)..\lib\net10.0\AiAssertions.Roslyn.runtimeconfig.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_AiAssertionsRoslynWorkerHostFile)"
+          DestinationFolder="$(TargetDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="AiAssertionsRoslynPublishWorkerHostFiles" AfterTargets="Publish">
+    <ItemGroup>
+      <_AiAssertionsRoslynWorkerPublishFile Include="$(MSBuildThisFileDirectory)..\lib\net10.0\AiAssertions.Roslyn.deps.json" />
+      <_AiAssertionsRoslynWorkerPublishFile Include="$(MSBuildThisFileDirectory)..\lib\net10.0\AiAssertions.Roslyn.runtimeconfig.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_AiAssertionsRoslynWorkerPublishFile)"
+          DestinationFolder="$(PublishDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
+</Project>

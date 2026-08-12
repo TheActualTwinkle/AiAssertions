@@ -3,7 +3,7 @@ namespace AiAssertions.Core.Tools.Abstractions;
 /// <summary>
 /// Represents a reusable tool that an AI agent can call through a model provider.
 /// </summary>
-internal interface IAiTool
+public interface IAiTool
 {
     /// <summary>
     /// Gets the tool name exposed to the model.

@@ -19,6 +19,7 @@
     <ItemGroup>
       <ProjectReference Include="..\..\src\AiAssertions.DeepSeek\AiAssertions.DeepSeek.csproj" />
       <ProjectReference Include="..\..\src\AiAssertions.OpenAi\AiAssertions.OpenAi.csproj" />
+      <ProjectReference Include="..\..\src\AiAssertions.Roslyn\AiAssertions.Roslyn.csproj" />
       <ProjectReference Include="..\..\src\AiAssertions\AiAssertions.csproj" />
     </ItemGroup>
 

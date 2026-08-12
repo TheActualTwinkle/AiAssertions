@@ -1,9 +1,12 @@
 using AiAssertions.Core.Models;
+using AiAssertions.Core.Tools.Abstractions;
 
 namespace AiAssertions;
 
 internal sealed record AiAssertDefaults
 {
+    internal IReadOnlyList<IAiTool> AdditionalTools { get; init; } = [];
+
     internal TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(2);
 
     internal int MaxToolIterations { get; init; } = 300;

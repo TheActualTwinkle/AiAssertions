@@ -32,5 +32,3 @@ internal static class TextSearchSnippet
         return new TextSearchSnippetResult(string.Concat(prefix, line.AsSpan(start, end - start), suffix), true);
     }
 }
-
-internal readonly record struct TextSearchSnippetResult(string Text, bool Truncated);

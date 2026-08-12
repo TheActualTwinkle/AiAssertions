@@ -1,4 +1,5 @@
 ﻿using AiAssertions.DeepSeek.Configuration;
+using AiAssertions.Roslyn;
 
 namespace AiAssertions.Sample;
 
@@ -17,6 +18,7 @@ public class DeepSeekTests
                         Model = DeepSeekModel.V4Pro
                     }))
             .WithDefaultTimeout(TimeSpan.FromMinutes(3))
+            .WithGlobalRoslynTools()
             .WithGlobalExecutionTrace()
             .WithGlobalConfidenceTolerance(0.75);
     }

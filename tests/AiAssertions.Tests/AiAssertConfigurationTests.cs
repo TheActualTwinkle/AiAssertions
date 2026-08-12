@@ -52,6 +52,21 @@ public sealed class AiAssertConfigurationTests
     }
 
     [Fact]
+    public void WithGlobalTools_WhenToolIsAlreadyConfigured_ShouldThrow()
+    {
+        var (configuration, getDefaults) = CreateConfiguration();
+        var tool = new CountingTool();
+        configuration.WithGlobalTools(tool);
+
+        var act = () => configuration.WithGlobalTools(tool);
+
+        act.Should().Throw<ArgumentException>()
+            .WithParameterName("tools")
+            .WithMessage("*'counting' is already configured*");
+        getDefaults().AdditionalTools.Should().ContainSingle().Which.Should().BeSameAs(tool);
+    }
+
+    [Fact]
     public void WithGlobalConversationCompaction_WhenConfiguredAfterDisabling_ShouldEnableCompaction()
     {
         var (configuration, getDefaults) = CreateConfiguration();
