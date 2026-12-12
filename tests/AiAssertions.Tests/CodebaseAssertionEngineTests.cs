@@ -271,7 +271,7 @@ public sealed class CodebaseAssertionEngineTests
         prompt.Should().Contain("\"confidence\" must be a JSON number from 0.0 to 1.0 inclusive");
         prompt.Should().Contain("Every evidence line range must directly contain all code supporting its description");
         prompt.Should().Contain("split it into multiple evidence entries");
-        prompt.Should().Contain("no more than 4");
+        prompt.Should().NotContain("Issue at most");
     }
 
     [Fact]

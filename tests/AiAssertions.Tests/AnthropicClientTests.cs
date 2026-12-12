@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using AiAssertions.Anthropic.Clients;
 using AiAssertions.Anthropic.Configuration;
 using AiAssertions.Core.Models;
@@ -10,8 +11,10 @@ namespace AiAssertions.Tests;
 
 public sealed class AnthropicClientTests
 {
-    [Fact]
-    public async Task GetResponseAsync_WhenPromptCachingIsReported_ShouldIncludeCachedTokensInTotals()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Requests_ShouldSendCustomModelIdAndIncludeCachedTokensInTotals(bool useTools)
     {
         const string responseJson = """
                                     {
@@ -27,24 +30,28 @@ public sealed class AnthropicClientTests
                                     }
                                     """;
         
-        using var httpClient = new HttpClient(new StaticResponseHandler(responseJson));
+        var handler = new StaticResponseHandler(responseJson);
+        using var httpClient = new HttpClient(handler);
 
         httpClient.BaseAddress = new Uri("https://example.test/");
 
         var client = new AnthropicClient(httpClient, new AnthropicOptions
         {
             ApiKey = "test-key",
-            Model = AnthropicModel.ClaudeSonnet45,
+            Model = "custom-claude-model",
             Temperature = 0.25
         });
 
-        var response = await client.GetResponseAsync(new AiTextRequest
-        {
-            Messages = [new AiChatMessage { Role = "user", Content = "hello" }]
-        });
+        AiChatMessage[] messages = [new() { Role = "user", Content = "hello" }];
+        var metadata = useTools
+            ? (await client.GetToolResponseAsync(new AiToolRequest { Messages = messages, Tools = [] })).Metadata
+            : (await client.GetResponseAsync(new AiTextRequest { Messages = messages })).Metadata;
 
-        response.Metadata.Should().NotBeNull();
-        response.Metadata!.Usage.Should().BeEquivalentTo(new AiTokenUsage
+        using var body = JsonDocument.Parse(handler.RequestBody!);
+        body.RootElement.GetProperty("model").GetString().Should().Be("custom-claude-model");
+        metadata.Should().NotBeNull();
+        metadata.RequestedModel.Should().Be("custom-claude-model");
+        metadata.Usage.Should().BeEquivalentTo(new AiTokenUsage
         {
             PromptTokens = 60,
             CompletionTokens = 5,
@@ -55,12 +62,17 @@ public sealed class AnthropicClientTests
 
     private sealed class StaticResponseHandler(string responseJson) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(
+        internal string? RequestBody { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            CancellationToken cancellationToken)
+        {
+            RequestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(responseJson, Encoding.UTF8, "application/json")
-            });
+            };
+        }
     }
 }

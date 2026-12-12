@@ -15,9 +15,9 @@ public class DeepSeekTests
                     new DeepSeekOptions
                     {
                         ApiKey = apiKey,
-                        Model = DeepSeekModel.V4Pro
+                        Model = "deepseek-v4-pro"
                     }))
-            .WithDefaultTimeout(TimeSpan.FromMinutes(3))
+            .WithGlobalTimeout(TimeSpan.FromMinutes(3))
             .WithGlobalRoslynTools()
             .WithGlobalExecutionTrace()
             .WithGlobalConfidenceTolerance(0.75);

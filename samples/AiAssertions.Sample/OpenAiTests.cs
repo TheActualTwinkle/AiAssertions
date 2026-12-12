@@ -15,9 +15,9 @@ public sealed class OpenAiTests
                     new OpenAiOptions
                     {
                         ApiKey = apiKey,
-                        Model = OpenAiModel.Gpt4O
+                        Model = "gpt-4o"
                     }))
-            .WithDefaultTimeout(TimeSpan.FromMinutes(3))
+            .WithGlobalTimeout(TimeSpan.FromMinutes(3))
             .WithGlobalConfidenceTolerance(0.75);
     }
 

@@ -20,6 +20,11 @@
   <ItemGroup>
     <ProjectReference Include="../../src/AiAssertions/AiAssertions.csproj" />
     <ProjectReference Include="../../src/AiAssertions.Anthropic/AiAssertions.Anthropic.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.DeepSeek/AiAssertions.DeepSeek.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.Gemini/AiAssertions.Gemini.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.Grok/AiAssertions.Grok.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.OpenAi/AiAssertions.OpenAi.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.OpenRouter/AiAssertions.OpenRouter.csproj" />
     <ProjectReference Include="../../src/AiAssertions.Roslyn/AiAssertions.Roslyn.csproj" />
   </ItemGroup>
 
