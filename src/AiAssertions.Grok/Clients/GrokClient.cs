@@ -33,7 +33,7 @@ internal sealed class GrokClient : IToolCallingClient
     public AiModelRequestMetadata RequestMetadata => new()
     {
         Provider = "xAI",
-        RequestedModel = GetModelId(_options.Model),
+        RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
 
@@ -42,7 +42,7 @@ internal sealed class GrokClient : IToolCallingClient
     {
         var body = new JsonObject
         {
-            ["model"] = GetModelId(_options.Model),
+            ["model"] = _options.Model,
             ["temperature"] = _options.Temperature,
             ["messages"] = CreateMessages(request.Messages)
         };
@@ -76,7 +76,7 @@ internal sealed class GrokClient : IToolCallingClient
 
         var body = new JsonObject
         {
-            ["model"] = GetModelId(_options.Model),
+            ["model"] = _options.Model,
             ["temperature"] = _options.Temperature,
             ["messages"] = CreateMessages(request.Messages),
             ["tools"] = tools,
@@ -201,14 +201,4 @@ internal sealed class GrokClient : IToolCallingClient
 
         return array;
     }
-
-    private static string GetModelId(GrokModel model) =>
-        model switch
-        {
-            GrokModel.Latest => "grok-latest",
-            GrokModel.Grok4 => "grok-4",
-            GrokModel.Grok3 => "grok-3",
-            GrokModel.Grok3Mini => "grok-3-mini",
-            _ => throw new ArgumentOutOfRangeException(nameof(model), model, "Unknown Grok model.")
-        };
 }

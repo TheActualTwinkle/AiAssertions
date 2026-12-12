@@ -16,6 +16,7 @@ public static class GrokClientFactory
     public static IToolCallingClient Create(GrokOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.Model);
 
         return new GrokClient(new HttpClient { BaseAddress = options.Endpoint }, options);
     }

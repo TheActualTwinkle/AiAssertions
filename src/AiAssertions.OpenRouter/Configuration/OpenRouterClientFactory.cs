@@ -14,7 +14,7 @@ public static class OpenRouterClientFactory
     /// <param name="apiKey">The OpenRouter API key.</param>
     /// <param name="model">The routed model to use.</param>
     /// <returns>A configured tool-calling model client.</returns>
-    public static IToolCallingClient Create(string apiKey, OpenRouterModel model = OpenRouterModel.OpenAiGpt4O) =>
+    public static IToolCallingClient Create(string apiKey, string model) =>
         Create(new OpenRouterOptions
         {
             ApiKey = apiKey,
@@ -29,6 +29,7 @@ public static class OpenRouterClientFactory
     public static IToolCallingClient Create(OpenRouterOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.Model);
         ArgumentException.ThrowIfNullOrWhiteSpace(options.ApiKey);
 
         return new OpenRouterClient(new HttpClient { BaseAddress = new Uri("https://openrouter.ai/api/v1/") }, options);

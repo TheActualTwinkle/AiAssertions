@@ -46,7 +46,7 @@ AiAssert
     .Configure(OpenRouterClientFactory.Create(new OpenRouterOptions
         {
             ApiKey = Environment.GetEnvironmentVariable("OPENROUTER_API_KEY")!,
-            Model = OpenRouterModel.OpenAiGpt4O
+            Model = "openai/gpt-4o"
         }))
     // Timeout is a threshold for how long the model has to return a verdict.
     // If the model does not return a verdict within this time, the result verdict is NotDetermined.
@@ -80,6 +80,9 @@ foreach (var missingEvidence in result.MissingEvidence)
 ```
 
 `AiAssert.OnCodebase()` uses an AI agent and native tool/function calling.
+
+All providers accept a required string `Model` containing the provider's model ID (for example, `"openai/gpt-4o"` for OpenRouter).
+Model IDs are sent directly to the provider, so using a different model does not require updating the library.
 
 > [!NOTE]
 > By default, global tolerance is not set, so AiAssertions accepts any model confidence.

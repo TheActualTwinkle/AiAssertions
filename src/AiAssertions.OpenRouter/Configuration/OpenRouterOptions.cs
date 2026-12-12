@@ -11,9 +11,9 @@ public sealed class OpenRouterOptions
     public required string ApiKey { get; init; }
 
     /// <summary>
-    /// Gets the routed model used for text and tool-calling requests.
+    /// Gets the routed model ID sent directly in text and tool-calling requests.
     /// </summary>
-    public OpenRouterModel Model { get; init; } = OpenRouterModel.OpenAiGpt4O;
+    public required string Model { get; init; }
 
     /// <summary>
     /// Gets the optional HTTP-Referer header value sent to OpenRouter.

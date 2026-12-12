@@ -33,7 +33,7 @@ internal sealed class DeepSeekClient : IToolCallingClient
     public AiModelRequestMetadata RequestMetadata => new()
     {
         Provider = "DeepSeek",
-        RequestedModel = GetModelId(_options.Model),
+        RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
 
@@ -42,7 +42,7 @@ internal sealed class DeepSeekClient : IToolCallingClient
     {
         var body = new JsonObject
         {
-            ["model"] = GetModelId(_options.Model),
+            ["model"] = _options.Model,
             ["temperature"] = _options.Temperature,
             ["messages"] = CreateMessages(request.Messages),
             ["stream"] = false
@@ -77,7 +77,7 @@ internal sealed class DeepSeekClient : IToolCallingClient
 
         var body = new JsonObject
         {
-            ["model"] = GetModelId(_options.Model),
+            ["model"] = _options.Model,
             ["temperature"] = _options.Temperature,
             ["messages"] = CreateMessages(request.Messages),
             ["tools"] = tools,
@@ -201,13 +201,4 @@ internal sealed class DeepSeekClient : IToolCallingClient
 
         return array;
     }
-
-    private static string GetModelId(DeepSeekModel model) =>
-        model switch
-        {
-            DeepSeekModel.Chat => "deepseek-chat",
-            DeepSeekModel.Reasoner => "deepseek-reasoner",
-            DeepSeekModel.V4Pro => "deepseek-v4-pro",
-            _ => throw new ArgumentOutOfRangeException(nameof(model), model, "Unknown DeepSeek model.")
-        };
 }

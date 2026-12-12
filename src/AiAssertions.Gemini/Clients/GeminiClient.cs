@@ -29,7 +29,7 @@ internal sealed class GeminiClient : IToolCallingClient
     public AiModelRequestMetadata RequestMetadata => new()
     {
         Provider = "Google Gemini",
-        RequestedModel = GetModelId(_options.Model),
+        RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
 
@@ -130,7 +130,7 @@ internal sealed class GeminiClient : IToolCallingClient
 
     private async Task<JsonNode> SendAsync(JsonObject body, CancellationToken cancellationToken)
     {
-        var path = $"models/{GetModelId(_options.Model)}:generateContent?key={Uri.EscapeDataString(_options.ApiKey)}";
+        var path = $"models/{Uri.EscapeDataString(_options.Model)}:generateContent?key={Uri.EscapeDataString(_options.ApiKey)}";
         using var request = new HttpRequestMessage(HttpMethod.Post, path);
         request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
 
@@ -308,14 +308,4 @@ internal sealed class GeminiClient : IToolCallingClient
 
         return calls;
     }
-
-    private static string GetModelId(GeminiModel model) =>
-        model switch
-        {
-            GeminiModel.Gemini35Flash => "gemini-3.5-flash",
-            GeminiModel.Gemini35Pro => "gemini-3.5-pro",
-            GeminiModel.Gemini25Flash => "gemini-2.5-flash",
-            GeminiModel.Gemini25Pro => "gemini-2.5-pro",
-            _ => throw new ArgumentOutOfRangeException(nameof(model), model, "Unknown Gemini model.")
-        };
 }

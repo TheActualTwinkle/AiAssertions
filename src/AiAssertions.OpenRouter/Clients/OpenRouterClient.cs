@@ -39,7 +39,7 @@ internal sealed class OpenRouterClient : IToolCallingClient
     public AiModelRequestMetadata RequestMetadata => new()
     {
         Provider = "OpenRouter",
-        RequestedModel = GetModelId(_options.Model),
+        RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
 
@@ -48,7 +48,7 @@ internal sealed class OpenRouterClient : IToolCallingClient
     {
         var body = new JsonObject
         {
-            ["model"] = GetModelId(_options.Model),
+            ["model"] = _options.Model,
             ["temperature"] = _options.Temperature,
             ["messages"] = CreateMessages(request.Messages)
         };
@@ -81,7 +81,7 @@ internal sealed class OpenRouterClient : IToolCallingClient
 
         var body = new JsonObject
         {
-            ["model"] = GetModelId(_options.Model),
+            ["model"] = _options.Model,
             ["temperature"] = _options.Temperature,
             ["messages"] = CreateMessages(request.Messages),
             ["tools"] = tools,
@@ -206,17 +206,4 @@ internal sealed class OpenRouterClient : IToolCallingClient
 
         return array;
     }
-
-    private static string GetModelId(OpenRouterModel model) =>
-        model switch
-        {
-            OpenRouterModel.OpenAiGpt4O => "openai/gpt-4o",
-            OpenRouterModel.OpenAiGpt4OMini => "openai/gpt-4o-mini",
-            OpenRouterModel.OpenAiGpt55 => "openai/gpt-5.5",
-            OpenRouterModel.OpenAiGpt54 => "openai/gpt-5.4",
-            OpenRouterModel.DeepSeekChat => "deepseek/deepseek-chat",
-            OpenRouterModel.DeepSeekReasoner => "deepseek/deepseek-reasoner",
-            OpenRouterModel.DeepSeekV4Pro => "deepseek/deepseek-v4-pro",
-            _ => throw new ArgumentOutOfRangeException(nameof(model), model, "Unknown OpenRouter model.")
-        };
 }

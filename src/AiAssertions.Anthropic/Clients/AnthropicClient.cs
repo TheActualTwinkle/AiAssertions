@@ -34,7 +34,7 @@ internal sealed class AnthropicClient : IToolCallingClient
     public AiModelRequestMetadata RequestMetadata => new()
     {
         Provider = "Anthropic",
-        RequestedModel = GetModelId(_options.Model),
+        RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
 
@@ -109,7 +109,7 @@ internal sealed class AnthropicClient : IToolCallingClient
     {
         var body = new JsonObject
         {
-            ["model"] = GetModelId(_options.Model),
+            ["model"] = _options.Model,
             ["max_tokens"] = _options.MaxTokens,
             ["temperature"] = _options.Temperature,
             ["messages"] = CreateMessages(messages)
@@ -281,13 +281,4 @@ internal sealed class AnthropicClient : IToolCallingClient
 
         return calls;
     }
-
-    private static string GetModelId(AnthropicModel model) =>
-        model switch
-        {
-            AnthropicModel.ClaudeSonnet45 => "claude-sonnet-4-5",
-            AnthropicModel.ClaudeHaiku45 => "claude-haiku-4-5",
-            AnthropicModel.ClaudeOpus48 => "claude-opus-4-8",
-            _ => throw new ArgumentOutOfRangeException(nameof(model), model, "Unknown Anthropic model.")
-        };
 }

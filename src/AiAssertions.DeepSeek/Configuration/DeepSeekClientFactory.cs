@@ -16,6 +16,7 @@ public static class DeepSeekClientFactory
     public static IToolCallingClient Create(DeepSeekOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.Model);
         
         return new DeepSeekClient(new HttpClient { BaseAddress = options.Endpoint }, options);
     }

@@ -16,6 +16,7 @@ public static class AnthropicClientFactory
     public static IToolCallingClient Create(AnthropicOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.Model);
 
         return new AnthropicClient(new HttpClient { BaseAddress = options.Endpoint }, options);
     }

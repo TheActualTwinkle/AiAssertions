@@ -16,6 +16,7 @@ public static class OpenAiClientFactory
     public static IToolCallingClient Create(OpenAiOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.Model);
         
         return new OpenAiClient(new HttpClient { BaseAddress = options.Endpoint }, options);
     }

@@ -16,6 +16,7 @@ public static class GeminiClientFactory
     public static IToolCallingClient Create(GeminiOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.Model);
 
         return new GeminiClient(new HttpClient { BaseAddress = options.Endpoint }, options);
     }

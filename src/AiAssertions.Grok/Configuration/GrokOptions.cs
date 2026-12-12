@@ -16,9 +16,9 @@ public sealed class GrokOptions
     public string ChatCompletionsPath { get; init; } = "chat/completions";
 
     /// <summary>
-    /// Gets the model used for text and tool-calling requests.
+    /// Gets the provider model ID sent directly in text and tool-calling requests.
     /// </summary>
-    public GrokModel Model { get; init; } = GrokModel.Latest;
+    public required string Model { get; init; }
 
     /// <summary>
     /// Gets the API key used for bearer authentication.

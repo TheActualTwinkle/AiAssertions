@@ -11,9 +11,9 @@ public sealed class GeminiOptions
     public Uri Endpoint { get; init; } = new("https://generativelanguage.googleapis.com/v1beta/");
 
     /// <summary>
-    /// Gets the model used for text and tool-calling requests.
+    /// Gets the provider model ID sent directly in text and tool-calling requests.
     /// </summary>
-    public GeminiModel Model { get; init; } = GeminiModel.Gemini35Flash;
+    public required string Model { get; init; }
 
     /// <summary>
     /// Gets the API key used for Gemini authentication.

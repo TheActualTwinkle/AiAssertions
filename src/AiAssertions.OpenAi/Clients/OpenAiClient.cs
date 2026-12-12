@@ -39,7 +39,7 @@ internal sealed class OpenAiClient : IToolCallingClient
     public AiModelRequestMetadata RequestMetadata => new()
     {
         Provider = "OpenAI",
-        RequestedModel = GetModelId(_options.Model),
+        RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
 
@@ -48,7 +48,7 @@ internal sealed class OpenAiClient : IToolCallingClient
     {
         var body = new JsonObject
         {
-            ["model"] = GetModelId(_options.Model),
+            ["model"] = _options.Model,
             ["temperature"] = _options.Temperature,
             ["messages"] = CreateMessages(request.Messages)
         };
@@ -82,7 +82,7 @@ internal sealed class OpenAiClient : IToolCallingClient
 
         var body = new JsonObject
         {
-            ["model"] = GetModelId(_options.Model),
+            ["model"] = _options.Model,
             ["temperature"] = _options.Temperature,
             ["messages"] = CreateMessages(request.Messages),
             ["tools"] = tools,
@@ -206,15 +206,4 @@ internal sealed class OpenAiClient : IToolCallingClient
 
         return array;
     }
-
-    private static string GetModelId(OpenAiModel model) =>
-        model switch
-        {
-            OpenAiModel.Gpt41Mini => "gpt-4.1-mini",
-            OpenAiModel.Gpt4O => "gpt-4o",
-            OpenAiModel.Gpt4OMini => "gpt-4o-mini",
-            OpenAiModel.Gpt55 => "gpt-5.5",
-            OpenAiModel.Gpt54 => "gpt-5.4",
-            _ => throw new ArgumentOutOfRangeException(nameof(model), model, "Unknown OpenAI model.")
-        };
 }
