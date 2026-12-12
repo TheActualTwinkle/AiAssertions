@@ -31,11 +31,6 @@ internal sealed class CodebaseAssertionEngine
                                                 Keep discovery queries narrow and relevant to minimize noise and token usage. Discovery tools exclude paths matched by .gitignore by default, but read_file can read an explicitly named ignored file. 
                                                 When relevant evidence or documentation provides an exact path, call read_file directly even if discovery did not return it. Use include_ignored=true only for a targeted search when ignored files are explicitly relevant and the exact path is unknown.
 
-                                                Batch up to 4 independent tool calls when necessary.
-                                                If you know several files, names, or searches that are all needed, request no more than 4 of those tool calls in the same assistant turn.
-                                                Prefer one broad discovery turn followed by one batched evidence-reading turn over many single-tool turns.
-                                                Do not wait for read_file("A.cs") before requesting read_file("B.cs") when both files are already known.
-
                                                 When you ready to return a verdict, do not call any more tools and return the JSON in a single code block.
                                                 Return the final verdict as strict JSON only:
                                                 {"passed":true|false,"confidence":0.0-1.0,"is_conclusive":true|false,"reason":"...","evidence":[{"file":"...","start_line":1,"end_line":3,"description":"..."}],"missing_evidence":[{"description":"...","expected_location":"..."}]}
@@ -238,7 +233,7 @@ internal sealed class CodebaseAssertionEngine
             });
 
             var toolMessages = await Task
-                .WhenAll(response.ToolCalls.Select(call => ExecuteToolCallAsync(call, context, traceRecorder, cancellationToken)))
+                .WhenAll(response.ToolCalls.Select((call, index) => ExecuteToolCallAsync(call, index, context, traceRecorder, cancellationToken)))
                 .ConfigureAwait(false);
 
             messages.AddRange(toolMessages);
@@ -419,6 +414,7 @@ internal sealed class CodebaseAssertionEngine
 
     private async Task<AiChatMessage> ExecuteToolCallAsync(
         AiToolCall call,
+        int responseCallIndex,
         ToolExecutionContext context,
         AiAssertionExecutionTraceRecorder? traceRecorder,
         CancellationToken cancellationToken)
@@ -429,9 +425,19 @@ internal sealed class CodebaseAssertionEngine
 
         try
         {
-            if (_toolsByName.TryGetValue(call.Name, out var tool))
+            var maxToolCallsPerResponse = _options.MaxToolCallsPerResponse ?? 4;
+
+            if (responseCallIndex >= maxToolCallsPerResponse)
+                content = JsonSerializer.Serialize(
+                    new
+                    {
+                        error = $"Tool call not executed: this response exceeds the limit of {maxToolCallsPerResponse} tool calls. Request this call again in a later response if still needed."
+                    },
+                    AssertionJson.Options);
+            else if (_toolsByName.TryGetValue(call.Name, out var tool))
             {
                 var cacheKey = CreateToolCacheKey(call);
+
                 var cachedResult = await context
                     .GetOrAddToolResultAsync(
                         cacheKey,
@@ -441,14 +447,10 @@ internal sealed class CodebaseAssertionEngine
                     .ConfigureAwait(false);
 
                 cacheHit = cachedResult.CacheHit;
-                content = cacheHit
-                    ? MarkToolResultAsCached(cachedResult.Content)
-                    : cachedResult.Content;
+                content = cacheHit ? MarkToolResultAsCached(cachedResult.Content) : cachedResult.Content;
             }
             else
-            {
                 content = JsonSerializer.Serialize(new { error = $"Unknown tool '{call.Name}'." }, AssertionJson.Options);
-            }
         }
         catch (Exception exception)
         {

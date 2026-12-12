@@ -26,6 +26,7 @@ public sealed class CodebaseAssertion
     private readonly string? _systemPrompt;
     private readonly string? _additionalSystemPrompt;
     private readonly int _maxToolIterations;
+    private readonly int? _maxToolCallsPerResponse;
     private readonly int? _maxRequestTokens;
     private readonly Func<IReadOnlyList<AiChatMessage>, int>? _requestTokenEstimator;
     private readonly bool _conversationCompactionEnabled;
@@ -47,6 +48,7 @@ public sealed class CodebaseAssertion
             defaults.AdditionalSystemPrompt,
             defaults.Timeout,
             defaults.MaxToolIterations,
+            defaults.MaxToolCallsPerResponse,
             defaults.MaxRequestTokens,
             defaults.RequestTokenEstimator,
             defaults.ConversationCompactionEnabled,
@@ -68,6 +70,7 @@ public sealed class CodebaseAssertion
         string? additionalSystemPrompt,
         TimeSpan timeout,
         int maxToolIterations,
+        int? maxToolCallsPerResponse,
         int? maxRequestTokens,
         Func<IReadOnlyList<AiChatMessage>, int>? requestTokenEstimator,
         bool conversationCompactionEnabled,
@@ -86,6 +89,7 @@ public sealed class CodebaseAssertion
         _additionalSystemPrompt = additionalSystemPrompt;
         _timeout = timeout;
         _maxToolIterations = maxToolIterations;
+        _maxToolCallsPerResponse = maxToolCallsPerResponse;
         _maxRequestTokens = maxRequestTokens;
         _requestTokenEstimator = requestTokenEstimator;
         _conversationCompactionEnabled = conversationCompactionEnabled;
@@ -121,6 +125,23 @@ public sealed class CodebaseAssertion
             throw new ArgumentOutOfRangeException(nameof(maxToolIterations), "Max tool iterations must be positive.");
 
         return Clone(maxToolIterations: maxToolIterations);
+    }
+
+    /// <summary>
+    /// Sets the maximum number of tool calls executed per model response.
+    /// </summary>
+    /// <remarks>
+    /// Only the first configured number of calls execute. Excess calls receive a limit error without executing.
+    /// The default is 4. Use 1 to execute at most one tool call per response.
+    /// </remarks>
+    /// <param name="maxToolCallsPerResponse">The positive maximum executed tool-call count per response.</param>
+    /// <returns>A new assertion builder with the tool-call execution limit configured.</returns>
+    public CodebaseAssertion WithMaxToolCallsPerResponse(int maxToolCallsPerResponse)
+    {
+        if (maxToolCallsPerResponse <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxToolCallsPerResponse), "Max tool calls per response must be positive.");
+
+        return Clone(maxToolCallsPerResponse: maxToolCallsPerResponse);
     }
 
     /// <summary>
@@ -438,6 +459,7 @@ public sealed class CodebaseAssertion
             AdditionalSystemPrompt = _additionalSystemPrompt,
             Timeout = timeout,
             MaxToolIterations = _maxToolIterations,
+            MaxToolCallsPerResponse = _maxToolCallsPerResponse,
             MaxRequestTokens = _maxRequestTokens,
             RequestTokenEstimator = _requestTokenEstimator,
             ConversationCompactionEnabled = _conversationCompactionEnabled,
@@ -568,6 +590,7 @@ public sealed class CodebaseAssertion
         IReadOnlyList<IAiTool>? additionalTools = null,
         TimeSpan? timeout = null,
         int? maxToolIterations = null,
+        int? maxToolCallsPerResponse = null,
         int? maxRequestTokens = null,
         Func<IReadOnlyList<AiChatMessage>, int>? requestTokenEstimator = null,
         bool resetRequestTokenEstimator = false,
@@ -588,6 +611,7 @@ public sealed class CodebaseAssertion
             additionalSystemPrompt ?? _additionalSystemPrompt,
             timeout ?? _timeout,
             maxToolIterations ?? _maxToolIterations,
+            maxToolCallsPerResponse ?? _maxToolCallsPerResponse,
             maxRequestTokens ?? _maxRequestTokens,
             resetRequestTokenEstimator ? null : requestTokenEstimator ?? _requestTokenEstimator,
             conversationCompactionEnabled ?? _conversationCompactionEnabled,

@@ -50,8 +50,9 @@ AiAssert
         }))
     // Timeout is a threshold for how long the model has to return a verdict.
     // If the model does not return a verdict within this time, the result verdict is NotDetermined.
-    .WithDefaultTimeout(TimeSpan.FromMinutes(1)) // Optional: override default timeout for all assertions.
-    .WithDefaultMaxToolIterations(10) // Optional: override the default tool-calling iteration limit.
+    .WithGlobalTimeout(TimeSpan.FromMinutes(1)) // Optional: override default timeout for all assertions.
+    .WithGlobalMaxToolIterations(10) // Optional: override the default tool-calling iteration limit.
+    .WithGlobalMaxToolCallsPerResponse(4) // Optional: execute at most 4 tool calls per model response.
     .WithGlobalApproximateTokenLimit(32_000) // Optional: limit conversation tokens for all assertions.
     .WithGlobalExecutionTrace() // Optional: collect model, tool, compaction, and timing diagnostics.
     .WithGlobalAdditionalSystemPrompt("Prefer direct code evidence over inference.")
@@ -64,6 +65,7 @@ var result = await AiAssert
     .OnCodebase()
     .WithTimeout(TimeSpan.FromMinutes(1)) // Optional: override default timeout for this concrete assertion.
     .WithMaxToolIterations(300) // Optional: override default tool-calling iteration limit for this assertion.
+    .WithMaxToolCallsPerResponse(1) // Optional: execute at most one tool call per model response.
     .WithExecutionTrace() // Optional: expose the complete run trace on the result.
     .IncludeDirectory("SampleCode/Security") // Optional: include directory as initial evidence for the model.
     .That("Business requirement in natural language.");
@@ -83,6 +85,10 @@ foreach (var missingEvidence in result.MissingEvidence)
 
 All providers accept a required string `Model` containing the provider's model ID (for example, `"openai/gpt-4o"` for OpenRouter).
 Model IDs are sent directly to the provider, so using a different model does not require updating the library.
+
+`WithMaxToolCallsPerResponse(N)` enforces a tool execution limit in code; the default is 4 calls per model response.
+Only the first **N** calls execute concurrently. Excess calls receive a limit error without executing and can be requested again in a later response.
+A local setting overrides the global default. The limit also applies with a custom system prompt.
 
 > [!NOTE]
 > By default, global tolerance is not set, so AiAssertions accepts any model confidence.

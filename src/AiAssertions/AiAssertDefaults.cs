@@ -11,6 +11,8 @@ internal sealed record AiAssertDefaults
 
     internal int MaxToolIterations { get; init; } = 300;
 
+    internal int? MaxToolCallsPerResponse { get; init; }
+
     internal string? SystemPrompt { get; init; }
 
     internal string? AdditionalSystemPrompt { get; init; }

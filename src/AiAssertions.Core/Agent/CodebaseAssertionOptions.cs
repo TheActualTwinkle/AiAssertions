@@ -12,6 +12,8 @@ internal sealed class CodebaseAssertionOptions
 
     public int MaxToolIterations { get; init; } = 300;
 
+    public int? MaxToolCallsPerResponse { get; init; }
+
     public int? MaxRequestTokens { get; init; }
 
     public Func<IReadOnlyList<AiChatMessage>, int>? RequestTokenEstimator { get; init; }

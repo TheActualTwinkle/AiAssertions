@@ -18,11 +18,11 @@ public sealed class AiAssertConfiguration
     }
 
     /// <summary>
-    /// Sets the default timeout used by AIAssert assertions.
+    /// Sets the global timeout used by AIAssert assertions.
     /// </summary>
-    /// <param name="timeout">The default assertion timeout.</param>
+    /// <param name="timeout">The global assertion timeout.</param>
     /// <returns>The same configuration builder.</returns>
-    public AiAssertConfiguration WithDefaultTimeout(TimeSpan timeout)
+    public AiAssertConfiguration WithGlobalTimeout(TimeSpan timeout)
     {
         if (timeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be positive.");
@@ -34,11 +34,11 @@ public sealed class AiAssertConfiguration
     }
 
     /// <summary>
-    /// Sets the default maximum number of tool-calling iterations used by AIAssert assertions.
+    /// Sets the global maximum number of tool-calling iterations used by AIAssert assertions.
     /// </summary>
-    /// <param name="maxToolIterations">The default maximum number of tool-calling iterations.</param>
+    /// <param name="maxToolIterations">The global maximum number of tool-calling iterations.</param>
     /// <returns>The same configuration builder.</returns>
-    public AiAssertConfiguration WithDefaultMaxToolIterations(int maxToolIterations)
+    public AiAssertConfiguration WithGlobalMaxToolIterations(int maxToolIterations)
     {
         if (maxToolIterations <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxToolIterations), "Max tool iterations must be positive.");
@@ -46,6 +46,25 @@ public sealed class AiAssertConfiguration
         var defaults = _getDefaults();
 
         _setDefaults(defaults with { MaxToolIterations = maxToolIterations });
+
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the global maximum number of tool calls executed per model response. The default is 4.
+    /// </summary>
+    /// <remarks>
+    /// Only the first configured number of calls execute. Excess calls receive a limit error without executing.
+    /// </remarks>
+    /// <param name="maxToolCallsPerResponse">The positive maximum executed tool-call count per response.</param>
+    /// <returns>The same configuration builder.</returns>
+    public AiAssertConfiguration WithGlobalMaxToolCallsPerResponse(int maxToolCallsPerResponse)
+    {
+        if (maxToolCallsPerResponse <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxToolCallsPerResponse), "Max tool calls per response must be positive.");
+
+        var defaults = _getDefaults();
+        _setDefaults(defaults with { MaxToolCallsPerResponse = maxToolCallsPerResponse });
 
         return this;
     }

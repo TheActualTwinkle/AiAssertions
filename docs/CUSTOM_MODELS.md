@@ -37,7 +37,7 @@ Then configure AiAssertions with your client:
 
 ```csharp
 AiAssert.Configure(new MyModelClient())
-    .WithDefaultTimeout(TimeSpan.FromMinutes(2))
+    .WithGlobalTimeout(TimeSpan.FromMinutes(2))
     .WithGlobalConfidenceTolerance(0.75);
 
 var result = await AiAssert
