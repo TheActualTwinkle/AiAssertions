@@ -145,6 +145,9 @@ internal sealed class CodebaseAssertionEngine
             }
         };
         var conversationCheckpoint = new CodebaseConversationCheckpoint();
+        var contextBudget = await CodebaseContextBudget.CreateAsync(
+                client, _toolDefinitions, _options.MaxRequestTokens, _options.RequestTokenEstimator, cancellationToken)
+            .ConfigureAwait(false);
 
         for (var step = 0; step < _options.MaxToolIterations; step++)
         {
@@ -161,7 +164,8 @@ internal sealed class CodebaseAssertionEngine
                     _options.MaxCompactedStateChars,
                     _options.MaxRequestTokens,
                     _options.RequestTokenEstimator,
-                    cancellationToken)
+                    cancellationToken,
+                    contextBudget)
                 .ConfigureAwait(false);
             var compactedThroughMessageIndex = conversationCheckpoint.CompactedThroughMessageIndex;
             var removedMessageCount = Math.Min(
@@ -184,6 +188,21 @@ internal sealed class CodebaseAssertionEngine
                         removed_message_count = removedMessageCount,
                         semantic_summary = conversationCheckpoint.SemanticSummary
                     });
+
+            if (contextBudget.MaxInputTokens is > 0)
+            {
+                var inputCount = await contextBudget.CountAsync(requestMessages, true, cancellationToken).ConfigureAwait(false);
+                if (contextBudget.ExceedsConfirmedLimit(inputCount))
+                    return new AiAssertionResult
+                    {
+                        Passed = false,
+                        Confidence = 0,
+                        Reason = $"Input token count {inputCount.TotalTokens} exceeds budget {contextBudget.MaxInputTokens.Value} after history fitting.",
+                        Evidence = [],
+                        MissingEvidence = [],
+                        IsConclusive = false
+                    };
+            }
 
             var responseTask = client.GetToolResponseAsync(
                 new AiToolRequest

@@ -39,7 +39,8 @@ internal static class CodebaseConversationCompactor
         int maxCompactedStateChars,
         int? maxRequestTokens,
         Func<IReadOnlyList<AiChatMessage>, int>? tokenEstimator,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CodebaseContextBudget? contextBudget = null)
     {
         if (!compactionEnabled || messages.Count <= 2)
             return BuildRequestMessages(
@@ -58,13 +59,16 @@ internal static class CodebaseConversationCompactor
 
         var recentStart = FindRecentStartIndex(messages, Math.Max(recentToolCallTurns, 1));
         var requestMessages = BuildCheckpointAwareMessages(messages, checkpoint, maxCompactedStateChars);
-        var checkpointRequired = IsCheckpointRequired(
-            requestMessages,
-            messages,
-            checkpoint.CompactedThroughMessageIndex,
-            maxCompactedStateChars,
-            maxRequestTokens,
-            tokenEstimator);
+        var checkpointRequired = contextBudget?.MaxInputTokens is > 0
+            ? (await contextBudget.CountAsync(requestMessages, true, cancellationToken).ConfigureAwait(false)).TotalTokens
+              >= contextBudget.MaxInputTokens.Value * 0.9
+            : IsCheckpointRequired(
+                requestMessages,
+                messages,
+                checkpoint.CompactedThroughMessageIndex,
+                maxCompactedStateChars,
+                maxRequestTokens,
+                tokenEstimator);
 
         if (checkpointRequired && recentStart <= checkpoint.CompactedThroughMessageIndex)
         {
@@ -90,12 +94,17 @@ internal static class CodebaseConversationCompactor
                     maxCompactedStateChars,
                     maxRequestTokens,
                     tokenEstimator,
-                    cancellationToken)
+                    cancellationToken,
+                    contextBudget)
                 .ConfigureAwait(false);
             checkpoint.CompactedThroughMessageIndex = recentStart;
             checkpoint.Revision++;
             requestMessages = BuildCheckpointAwareMessages(messages, checkpoint, maxCompactedStateChars);
         }
+
+        if (contextBudget?.MaxInputTokens is > 0)
+            return await contextBudget.FitAsync(requestMessages, true, maxCompactedToolResultChars, cancellationToken)
+                .ConfigureAwait(false);
 
         return maxRequestTokens is > 0
             ? ApplyTokenLimit(requestMessages, maxRequestTokens.Value, tokenEstimator, maxCompactedToolResultChars)
@@ -208,16 +217,22 @@ internal static class CodebaseConversationCompactor
         int maxCompactedStateChars,
         int? maxRequestTokens,
         Func<IReadOnlyList<AiChatMessage>, int>? tokenEstimator,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CodebaseContextBudget? contextBudget)
     {
         var semanticBudget = Math.Max(
             MinimumSemanticSummaryChars,
             (int)Math.Min(int.MaxValue, (long)maxCompactedStateChars * 2 / 3));
+
         var history = RenderHistoryForCheckpoint(compactedBatch);
-        var inputBudget = maxRequestTokens is > 0
-            ? Math.Max(4_000, SaturatingMultiply(maxRequestTokens.Value, 3))
-            : Math.Max(32_000, SaturatingMultiply(maxCompactedStateChars, 6));
-        history = TruncateMiddle(history, inputBudget);
+        var checkpointTokenLimit = contextBudget?.MaxInputTokens ?? maxRequestTokens;
+
+        var inputBudget = checkpointTokenLimit is > 0 ?
+            Math.Max(4_000, SaturatingMultiply(checkpointTokenLimit.Value, 3)) :
+            Math.Max(32_000, SaturatingMultiply(maxCompactedStateChars, 6));
+
+        if (contextBudget?.MaxInputTokens is not > 0)
+            history = TruncateMiddle(history, inputBudget);
 
         var prompt = new StringBuilder();
         prompt.AppendLine("Original assertion request:");
@@ -250,7 +265,7 @@ internal static class CodebaseConversationCompactor
             }
         ];
 
-        if (maxRequestTokens is > 0)
+        if (maxRequestTokens is > 0 && contextBudget?.MaxInputTokens is not > 0)
         {
             var fittedMessages = FitCheckpointRequestToTokenLimit(
                 requestMessages,
@@ -264,6 +279,29 @@ internal static class CodebaseConversationCompactor
                     semanticBudget);
 
             requestMessages = fittedMessages;
+        }
+
+        if (contextBudget?.MaxInputTokens is > 0)
+        {
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                var count = await contextBudget.CountAsync(requestMessages, false, cancellationToken).ConfigureAwait(false);
+                if (count.TotalTokens <= contextBudget.MaxInputTokens.Value)
+                    break;
+                var ratio = (double)count.TotalTokens / Math.Max(1, EstimateTokens(requestMessages));
+                var fitted = FitCheckpointRequestToTokenLimit(requestMessages, contextBudget.MaxInputTokens.Value,
+                    candidate => (int)Math.Min(int.MaxValue, Math.Ceiling(EstimateTokens(candidate) * ratio * 1.05)));
+                if (fitted is null)
+                {
+                    if (count.IsEstimate)
+                        break;
+                    return BuildFallbackCheckpoint(previousCheckpoint, compactedBatch, maxToolResultChars, semanticBudget);
+                }
+                requestMessages = fitted;
+            }
+            var inputCount = await contextBudget.CountAsync(requestMessages, false, cancellationToken).ConfigureAwait(false);
+            if (contextBudget.ExceedsConfirmedLimit(inputCount))
+                return BuildFallbackCheckpoint(previousCheckpoint, compactedBatch, maxToolResultChars, semanticBudget);
         }
 
         try
@@ -282,10 +320,10 @@ internal static class CodebaseConversationCompactor
             if (!string.IsNullOrWhiteSpace(summary))
                 return TruncateMiddle(summary, semanticBudget);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
-            // Compaction is an optimization. A provider without text-only support must not make
-            // the assertion fail; use the deterministic bounded fallback below.
+            // Compaction shares the assertion's deadline. Provider failures, including
+            // their own timeouts, use the bounded fallback; assertion cancellation propagates.
         }
 
         return BuildFallbackCheckpoint(
@@ -932,7 +970,7 @@ internal static class CodebaseConversationCompactor
             yield return pending.ToArray();
     }
 
-    private static int EstimateTokens(IReadOnlyList<AiChatMessage> messages) =>
+    internal static int EstimateTokens(IReadOnlyList<AiChatMessage> messages) =>
         messages.Sum(EstimateTokens);
 
     private static int EstimateTokens(AiChatMessage message)

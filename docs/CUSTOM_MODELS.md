@@ -47,9 +47,21 @@ var result = await AiAssert
 
 ## Core DTOs
 
+Clients can optionally implement `IAiModelClient.GetContextLimitsAsync(...)` to
+return `AiModelContextLimits`. `MaxInputTokens`, `MaxOutputTokens`, and
+`ContextWindowTokens` are distinct limits; leave unknown values null. The default
+implementation returns null.
+
+For request counting, implement `CountTokensAsync(AiTextRequest, ...)` and
+`IToolCallingClient.CountTokensAsync(AiToolRequest, ...)`. The latter must include
+tool definitions as well as messages. Return `AiRequestTokenCount` and mark
+approximate counts with `IsEstimate = true`; return null when counting is unavailable.
+
 These DTOs are public so custom providers can translate between AiAssertions and their own model API:
 
 - `AiChatMessage`: a chat message with role, content, optional tool call data.
+- `AiModelContextLimits`: optional advertised input, output, and combined context limits.
+- `AiRequestTokenCount`: an input token count with an accuracy indicator.
 - `AiTextRequest`: a text-only model request.
 - `AiTextResponse`: a text-only model response.
 - `AiToolRequest`: a model request that includes available tool definitions.

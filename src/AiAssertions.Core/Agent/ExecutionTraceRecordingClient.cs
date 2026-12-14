@@ -8,6 +8,17 @@ internal sealed class ExecutionTraceRecordingClient(
     IToolCallingClient inner,
     AiAssertionExecutionTraceRecorder recorder) : IToolCallingClient
 {
+    public AiModelRequestMetadata? RequestMetadata => inner.RequestMetadata;
+
+    public Task<AiModelContextLimits?> GetContextLimitsAsync(CancellationToken cancellationToken = default) =>
+        inner.GetContextLimitsAsync(cancellationToken);
+
+    public Task<AiRequestTokenCount?> CountTokensAsync(AiTextRequest request, CancellationToken cancellationToken = default) =>
+        inner.CountTokensAsync(request, cancellationToken);
+
+    public Task<AiRequestTokenCount?> CountTokensAsync(AiToolRequest request, CancellationToken cancellationToken = default) =>
+        inner.CountTokensAsync(request, cancellationToken);
+
     public async Task<AiTextResponse> GetResponseAsync(
         AiTextRequest request,
         CancellationToken cancellationToken = default)
