@@ -67,24 +67,14 @@ done
 
 PACKAGES=(
   "$OUTPUT_DIR/AiAssertions.Core.$VERSION.nupkg"
-  "$OUTPUT_DIR/AiAssertions.Core.$VERSION.snupkg"
   "$OUTPUT_DIR/AiAssertions.$VERSION.nupkg"
-  "$OUTPUT_DIR/AiAssertions.$VERSION.snupkg"
   "$OUTPUT_DIR/AiAssertions.OpenAi.$VERSION.nupkg"
-  "$OUTPUT_DIR/AiAssertions.OpenAi.$VERSION.snupkg"
   "$OUTPUT_DIR/AiAssertions.OpenRouter.$VERSION.nupkg"
-  "$OUTPUT_DIR/AiAssertions.OpenRouter.$VERSION.snupkg"
   "$OUTPUT_DIR/AiAssertions.DeepSeek.$VERSION.nupkg"
-  "$OUTPUT_DIR/AiAssertions.DeepSeek.$VERSION.snupkg"
   "$OUTPUT_DIR/AiAssertions.Anthropic.$VERSION.nupkg"
-  "$OUTPUT_DIR/AiAssertions.Anthropic.$VERSION.snupkg"
   "$OUTPUT_DIR/AiAssertions.Gemini.$VERSION.nupkg"
-  "$OUTPUT_DIR/AiAssertions.Gemini.$VERSION.snupkg"
   "$OUTPUT_DIR/AiAssertions.Grok.$VERSION.nupkg"
-  "$OUTPUT_DIR/AiAssertions.Grok.$VERSION.snupkg"
-  
   "$OUTPUT_DIR/AiAssertions.Roslyn.$VERSION.nupkg"
-  "$OUTPUT_DIR/AiAssertions.Roslyn.$VERSION.snupkg"
 )
 
 echo "Packages to push:"
