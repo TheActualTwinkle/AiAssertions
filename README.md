@@ -113,23 +113,6 @@ var result = await AiAssert
     .That("Students must never be able to modify their own marks.");
 ```
 
-## Context limits and conversation compaction
-
-The built-in clients look up the configured model's limits automatically. Each client caches successful lookups. When the model shares one window between input and output, AiAssertions reserves 10% for the response, up to the model's output limit.
-
-| Client | Source of limits | Input token count |
-| --- | --- | --- |
-| DeepSeek | [Models API](https://api-docs.deepseek.com/api/list-models/) | Local estimate |
-| Anthropic | [Model details](https://platform.claude.com/docs/en/api/models/retrieve) | [Provider estimate](https://platform.claude.com/docs/en/build-with-claude/token-counting) |
-| Gemini | [Model details](https://ai.google.dev/api/models) | [Provider count](https://ai.google.dev/gemini-api/docs/tokens) |
-| Grok | [Models API](https://docs.grok.com/developers/rest-api-reference/inference/models) | Local estimate |
-| OpenRouter | [Model and top provider limits](https://openrouter.ai/docs/api/api-reference/models/get-models) | Local estimate |
-| OpenAI | Local table of [known model IDs](https://developers.openai.com/api/docs/models) on `api.openai.com` only | Local estimate |
-
-With a known input budget, the agent starts summarizing conversation history at 90% of that budget. Use `.WithGlobalApproximateTokenLimit(60_000)` for a global cap or `.WithApproximateTokenLimit(60_000)` for one assertion. The effective budget uses the smaller of the configured cap and the model's available input.
-
-Anthropic and Gemini make additional HTTP requests to count messages and tool definitions. If counting fails, the agent estimates locally. If neither a model limit nor a configured cap is available, compaction starts at **100,000 estimated tokens** across the messages and tool definitions. The default estimate uses roughly four characters per token. For models with smaller windows, set an explicit cap if discovery is unavailable.
-
 ## Add custom tools
 
 Codebase assertions include built-in tools for listing projects, finding and reading files, and searching text. You can expose additional tools.
