@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json.Nodes;
 using AiAssertions.Core.Abstractions;
+using AiAssertions.Core.Clients;
 using AiAssertions.Core.Models;
 using AiAssertions.Grok.Configuration;
 
@@ -14,6 +15,7 @@ internal sealed class GrokClient : IToolCallingClient
 {
     private readonly HttpClient _httpClient;
     private readonly GrokOptions _options;
+    private readonly ProviderTokenApi _tokenApi;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="GrokClient"/> class.
@@ -24,6 +26,7 @@ internal sealed class GrokClient : IToolCallingClient
     {
         _httpClient = httpClient;
         _options = options;
+        _tokenApi = new ProviderTokenApi(httpClient);
 
         if (!string.IsNullOrWhiteSpace(options.ApiKey))
             _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
@@ -36,6 +39,29 @@ internal sealed class GrokClient : IToolCallingClient
         RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
+
+    /// <inheritdoc />
+    public Task<AiModelContextLimits?> GetContextLimitsAsync(CancellationToken cancellationToken = default) =>
+        _tokenApi.GetLimitsAsync("models", ReadLimits, cancellationToken);
+
+    private AiModelContextLimits? ReadLimits(JsonObject response)
+    {
+        var model = ProviderTokenApi.FindModel(response, _options.Model);
+        if (model is null && response["data"] is JsonArray models)
+        {
+            model = models.OfType<JsonObject>().FirstOrDefault(candidate =>
+                candidate["aliases"] is JsonArray aliases &&
+                aliases.Any(alias => alias is JsonValue value && value.TryGetValue<string>(out var name) && name == _options.Model));
+        }
+
+        if (model is null)
+            return null;
+
+        return new AiModelContextLimits
+        {
+            ContextWindowTokens = ProviderTokenApi.ReadLimit(model["context_length"])
+        };
+    }
 
     /// <inheritdoc />
     public async Task<AiTextResponse> GetResponseAsync(AiTextRequest request, CancellationToken cancellationToken = default)

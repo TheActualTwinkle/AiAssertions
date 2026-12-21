@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json.Nodes;
 using AiAssertions.Core.Abstractions;
+using AiAssertions.Core.Clients;
 using AiAssertions.Core.Models;
 using AiAssertions.DeepSeek.Configuration;
 
@@ -14,6 +15,7 @@ internal sealed class DeepSeekClient : IToolCallingClient
 {
     private readonly HttpClient _httpClient;
     private readonly DeepSeekOptions _options;
+    private readonly ProviderTokenApi _tokenApi;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DeepSeekClient"/> class.
@@ -24,6 +26,7 @@ internal sealed class DeepSeekClient : IToolCallingClient
     {
         _httpClient = httpClient;
         _options = options;
+        _tokenApi = new ProviderTokenApi(httpClient);
 
         if (!string.IsNullOrWhiteSpace(options.ApiKey))
             _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
@@ -36,6 +39,23 @@ internal sealed class DeepSeekClient : IToolCallingClient
         RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
+
+    /// <inheritdoc />
+    public Task<AiModelContextLimits?> GetContextLimitsAsync(CancellationToken cancellationToken = default) =>
+        _tokenApi.GetLimitsAsync("models", ReadLimits, cancellationToken);
+
+    private AiModelContextLimits? ReadLimits(JsonObject response)
+    {
+        var model = ProviderTokenApi.FindModel(response, _options.Model);
+        if (model is null)
+            return null;
+
+        return new AiModelContextLimits
+        {
+            ContextWindowTokens = ProviderTokenApi.ReadLimit(model["context_window"]),
+            MaxOutputTokens = ProviderTokenApi.ReadLimit(model["max_output_tokens"])
+        };
+    }
 
     /// <inheritdoc />
     public async Task<AiTextResponse> GetResponseAsync(AiTextRequest request, CancellationToken cancellationToken = default)

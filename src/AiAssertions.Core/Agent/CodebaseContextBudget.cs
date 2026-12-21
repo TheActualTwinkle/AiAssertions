@@ -85,11 +85,11 @@ internal sealed class CodebaseContextBudget(
             // Use the existing local estimator if optional counting fails.
         }
 
-        _lastCount = result is { TotalTokens: >= 0 } ?
-            result :
-            new AiRequestTokenCount
+        _lastCount = result is { TotalTokens: >= 0 }
+            ? result
+            : new AiRequestTokenCount
             {
-                TotalTokens = Math.Max(0, (long)_estimate(messages)) + (includeTools ? _toolTokens : 0),
+                TotalTokens = EstimateTokens(messages, includeTools),
                 IsEstimate = true
             };
 
@@ -99,6 +99,9 @@ internal sealed class CodebaseContextBudget(
 
         return _lastCount;
     }
+
+    internal long EstimateTokens(IReadOnlyList<AiChatMessage> messages, bool includeTools) =>
+        Math.Max(0, (long)_estimate(messages)) + (includeTools ? _toolTokens : 0);
 
     internal bool ExceedsConfirmedLimit(AiRequestTokenCount count) =>
         !count.IsEstimate && MaxInputTokens is > 0 && count.TotalTokens > MaxInputTokens.Value;

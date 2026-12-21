@@ -365,6 +365,7 @@ public sealed class CodebaseAssertionEngineTests
             {
                 WorkingDirectory = directory.Path,
                 ExecutionTraceEnabled = true,
+                MaxRequestTokens = 8_000,
                 RecentToolCallTurns = 1
             });
 

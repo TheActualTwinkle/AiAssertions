@@ -2,3 +2,8 @@ using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("AiAssertions")]
 [assembly: InternalsVisibleTo("AiAssertions.Tests")]
+[assembly: InternalsVisibleTo("AiAssertions.Anthropic")]
+[assembly: InternalsVisibleTo("AiAssertions.DeepSeek")]
+[assembly: InternalsVisibleTo("AiAssertions.Gemini")]
+[assembly: InternalsVisibleTo("AiAssertions.Grok")]
+[assembly: InternalsVisibleTo("AiAssertions.OpenRouter")]

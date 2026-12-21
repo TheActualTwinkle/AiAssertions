@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using AiAssertions.Anthropic.Configuration;
 using AiAssertions.Core.Abstractions;
+using AiAssertions.Core.Clients;
 using AiAssertions.Core.Models;
 
 namespace AiAssertions.Anthropic.Clients;
@@ -13,6 +14,8 @@ internal sealed class AnthropicClient : IToolCallingClient
 {
     private readonly HttpClient _httpClient;
     private readonly AnthropicOptions _options;
+    private readonly ProviderTokenApi _tokenApi;
+    private readonly string _countTokensUrl;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AnthropicClient"/> class.
@@ -23,6 +26,11 @@ internal sealed class AnthropicClient : IToolCallingClient
     {
         _httpClient = httpClient;
         _options = options;
+        _tokenApi = new ProviderTokenApi(httpClient);
+
+        var messages = new Uri(httpClient.BaseAddress ?? options.Endpoint, options.MessagesPath);
+        var counter = new UriBuilder(messages) { Path = messages.AbsolutePath.TrimEnd('/') + "/count_tokens" };
+        _countTokensUrl = counter.Uri.AbsoluteUri;
 
         if (!string.IsNullOrWhiteSpace(options.ApiKey))
             _httpClient.DefaultRequestHeaders.TryAddWithoutValidation("x-api-key", options.ApiKey);
@@ -37,6 +45,38 @@ internal sealed class AnthropicClient : IToolCallingClient
         RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
+
+    /// <inheritdoc />
+    public Task<AiModelContextLimits?> GetContextLimitsAsync(CancellationToken cancellationToken = default) =>
+        _tokenApi.GetLimitsAsync($"models/{Uri.EscapeDataString(_options.Model)}", ReadLimits, cancellationToken);
+
+    private static AiModelContextLimits ReadLimits(JsonObject model) => new()
+    {
+        MaxInputTokens = ProviderTokenApi.ReadLimit(model["max_input_tokens"]),
+        MaxOutputTokens = ProviderTokenApi.ReadLimit(model["max_tokens"])
+    };
+
+    /// <inheritdoc />
+    public Task<AiRequestTokenCount?> CountTokensAsync(AiTextRequest request, CancellationToken cancellationToken = default) =>
+        CountTokensAsync(request.Messages, null, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<AiRequestTokenCount?> CountTokensAsync(AiToolRequest request, CancellationToken cancellationToken = default) =>
+        CountTokensAsync(request.Messages, request.Tools, cancellationToken);
+
+    private Task<AiRequestTokenCount?> CountTokensAsync(
+        IReadOnlyList<AiChatMessage> messages,
+        IReadOnlyList<AiToolDefinition>? tools,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var body = CreateRequestBody(messages, tools is null ? null : CreateTools(tools));
+        body.Remove("max_tokens");
+        body.Remove("temperature");
+
+        return _tokenApi.CountAsync(_countTokensUrl, body, "input_tokens", isEstimate: true, cancellationToken);
+    }
 
     /// <inheritdoc />
     public async Task<AiTextResponse> GetResponseAsync(AiTextRequest request, CancellationToken cancellationToken = default)

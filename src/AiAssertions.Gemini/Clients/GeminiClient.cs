@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using AiAssertions.Core.Abstractions;
+using AiAssertions.Core.Clients;
 using AiAssertions.Core.Models;
 using AiAssertions.Gemini.Configuration;
 
@@ -13,6 +14,7 @@ internal sealed class GeminiClient : IToolCallingClient
 {
     private readonly HttpClient _httpClient;
     private readonly GeminiOptions _options;
+    private readonly ProviderTokenApi _tokenApi;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="GeminiClient"/> class.
@@ -23,6 +25,7 @@ internal sealed class GeminiClient : IToolCallingClient
     {
         _httpClient = httpClient;
         _options = options;
+        _tokenApi = new ProviderTokenApi(httpClient);
     }
 
     /// <inheritdoc />
@@ -32,6 +35,38 @@ internal sealed class GeminiClient : IToolCallingClient
         RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
+
+    /// <inheritdoc />
+    public Task<AiModelContextLimits?> GetContextLimitsAsync(CancellationToken cancellationToken = default) =>
+        _tokenApi.GetLimitsAsync(ModelPath(), ReadLimits, cancellationToken);
+
+    private static AiModelContextLimits ReadLimits(JsonObject model) => new()
+    {
+        MaxInputTokens = ProviderTokenApi.ReadLimit(model["inputTokenLimit"]),
+        MaxOutputTokens = ProviderTokenApi.ReadLimit(model["outputTokenLimit"])
+    };
+
+    /// <inheritdoc />
+    public Task<AiRequestTokenCount?> CountTokensAsync(AiTextRequest request, CancellationToken cancellationToken = default) =>
+        CountTokensAsync(request.Messages, null, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<AiRequestTokenCount?> CountTokensAsync(AiToolRequest request, CancellationToken cancellationToken = default) =>
+        CountTokensAsync(request.Messages, request.Tools, cancellationToken);
+
+    private Task<AiRequestTokenCount?> CountTokensAsync(
+        IReadOnlyList<AiChatMessage> messages,
+        IReadOnlyList<AiToolDefinition>? tools,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var request = CreateRequestBody(messages, tools is null ? null : CreateTools(tools));
+        request["model"] = $"models/{_options.Model}";
+
+        var body = new JsonObject { ["generateContentRequest"] = request };
+        return _tokenApi.CountAsync(ModelPath(":countTokens"), body, "totalTokens", isEstimate: false, cancellationToken);
+    }
 
     /// <inheritdoc />
     public async Task<AiTextResponse> GetResponseAsync(AiTextRequest request, CancellationToken cancellationToken = default)
@@ -128,10 +163,12 @@ internal sealed class GeminiClient : IToolCallingClient
         return body;
     }
 
+    private string ModelPath(string operation = "") =>
+        $"models/{Uri.EscapeDataString(_options.Model)}{operation}?key={Uri.EscapeDataString(_options.ApiKey)}";
+
     private async Task<JsonNode> SendAsync(JsonObject body, CancellationToken cancellationToken)
     {
-        var path = $"models/{Uri.EscapeDataString(_options.Model)}:generateContent?key={Uri.EscapeDataString(_options.ApiKey)}";
-        using var request = new HttpRequestMessage(HttpMethod.Post, path);
+        using var request = new HttpRequestMessage(HttpMethod.Post, ModelPath(":generateContent"));
         request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
 
         using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);

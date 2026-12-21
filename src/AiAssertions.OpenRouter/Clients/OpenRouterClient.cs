@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json.Nodes;
 using AiAssertions.Core.Abstractions;
+using AiAssertions.Core.Clients;
 using AiAssertions.Core.Models;
 using AiAssertions.OpenRouter.Configuration;
 
@@ -14,6 +15,7 @@ internal sealed class OpenRouterClient : IToolCallingClient
 {
     private readonly HttpClient _httpClient;
     private readonly OpenRouterOptions _options;
+    private readonly ProviderTokenApi _tokenApi;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="OpenRouterClient"/> class.
@@ -24,6 +26,7 @@ internal sealed class OpenRouterClient : IToolCallingClient
     {
         _httpClient = httpClient;
         _options = options;
+        _tokenApi = new ProviderTokenApi(httpClient);
 
         if (!string.IsNullOrWhiteSpace(options.ApiKey))
             _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
@@ -42,6 +45,29 @@ internal sealed class OpenRouterClient : IToolCallingClient
         RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
+
+    /// <inheritdoc />
+    public Task<AiModelContextLimits?> GetContextLimitsAsync(CancellationToken cancellationToken = default) =>
+        _tokenApi.GetLimitsAsync("models", ReadLimits, cancellationToken);
+
+    private AiModelContextLimits? ReadLimits(JsonObject response)
+    {
+        var model = ProviderTokenApi.FindModel(response, _options.Model);
+        if (model is null)
+            return null;
+
+        var provider = model["top_provider"] as JsonObject;
+        var window = ProviderTokenApi.ReadLimit(model["context_length"]);
+        var providerWindow = ProviderTokenApi.ReadLimit(provider?["context_length"]);
+        if (providerWindow.HasValue && (!window.HasValue || providerWindow < window))
+            window = providerWindow;
+
+        return new AiModelContextLimits
+        {
+            ContextWindowTokens = window,
+            MaxOutputTokens = ProviderTokenApi.ReadLimit(provider?["max_completion_tokens"])
+        };
+    }
 
     /// <inheritdoc />
     public async Task<AiTextResponse> GetResponseAsync(AiTextRequest request, CancellationToken cancellationToken = default)

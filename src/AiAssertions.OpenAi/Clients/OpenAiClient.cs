@@ -14,6 +14,7 @@ internal sealed class OpenAiClient : IToolCallingClient
 {
     private readonly HttpClient _httpClient;
     private readonly OpenAiOptions _options;
+    private readonly AiModelContextLimits? _contextLimits;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="OpenAiClient"/> class.
@@ -24,6 +25,10 @@ internal sealed class OpenAiClient : IToolCallingClient
     {
         _httpClient = httpClient;
         _options = options;
+
+        if (Uri.TryCreate(httpClient.BaseAddress ?? options.Endpoint, options.ChatCompletionsPath, out var endpoint)
+            && endpoint is { Scheme: "https", Host: "api.openai.com", IsDefaultPort: true })
+            _contextLimits = OpenAiModelLimits.Get(options.Model);
 
         if (!string.IsNullOrWhiteSpace(options.ApiKey))
             _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
@@ -42,6 +47,13 @@ internal sealed class OpenAiClient : IToolCallingClient
         RequestedModel = _options.Model,
         Temperature = _options.Temperature
     };
+
+    /// <inheritdoc />
+    public Task<AiModelContextLimits?> GetContextLimitsAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(_contextLimits);
+    }
 
     /// <inheritdoc />
     public async Task<AiTextResponse> GetResponseAsync(AiTextRequest request, CancellationToken cancellationToken = default)

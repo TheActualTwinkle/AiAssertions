@@ -41,7 +41,7 @@ public sealed class CodebaseConversationCompactorTests
             "Findings\n- README.md lines 1-240 were inspected.\nCoverage\n- Continue with remaining checks.\nUnresolved\n- Verify paths.");
         var checkpoint = new CodebaseConversationCheckpoint();
 
-        var result = await BuildAdaptive(messages, client, checkpoint);
+        var result = await BuildAdaptive(messages, client, checkpoint, maxRequestTokens: 4_000);
 
         client.Requests.Should().ContainSingle();
         checkpoint.Revision.Should().Be(1);
@@ -57,7 +57,7 @@ public sealed class CodebaseConversationCompactorTests
         messages.Should().HaveCount(4);
         messages.Should().Contain(message => message.ToolCallId == "call-3");
 
-        var nextRequest = await BuildAdaptive(messages, client, checkpoint);
+        var nextRequest = await BuildAdaptive(messages, client, checkpoint, maxRequestTokens: 4_000);
         client.Requests.Should().ContainSingle("an unchanged history must not be summarized twice");
         nextRequest.Should().Contain(message => message.Content.Contains("checkpoint revision 1", StringComparison.Ordinal));
     }
@@ -73,7 +73,7 @@ public sealed class CodebaseConversationCompactorTests
         AddReadFileTurn(messages, "call-1", "README.md", 1, new string('a', 18_000));
         var client = new CheckpointClient("Findings\n- README.md lines 1-120 inspected.\nCoverage\n- One page.\nUnresolved\n- Continue.");
 
-        var result = await BuildAdaptive(messages, client, new CodebaseConversationCheckpoint());
+        var result = await BuildAdaptive(messages, client, new CodebaseConversationCheckpoint(), maxRequestTokens: 4_000);
 
         client.Requests.Should().ContainSingle();
         result.Should().Contain(message => message.Content.Contains("checkpoint revision 1", StringComparison.Ordinal));
@@ -93,7 +93,7 @@ public sealed class CodebaseConversationCompactorTests
         AddReadFileTurn(messages, "call-3", ".gitignore", 1, new string('c', 1_000));
         var client = new CheckpointClient("Findings\n- README was inspected.\nCoverage\n- Complete.\nUnresolved\n- None.");
 
-        var result = await BuildAdaptive(messages, client, new CodebaseConversationCheckpoint());
+        var result = await BuildAdaptive(messages, client, new CodebaseConversationCheckpoint(), maxRequestTokens: 4_000);
 
         var state = result.Single(message => message.Role == "user" && message.Content.Contains("checkpoint revision", StringComparison.Ordinal));
         state.Content.Split("read_file {").Should().HaveCount(2);
@@ -112,7 +112,8 @@ public sealed class CodebaseConversationCompactorTests
         AddReadFileTurn(messages, "call-2", "README.md", 121, new string('b', 9_000));
         AddReadFileTurn(messages, "call-3", ".gitignore", 1, new string('c', 1_000));
 
-        var result = await BuildAdaptive(messages, new UnsupportedCheckpointClient(), new CodebaseConversationCheckpoint());
+        var result = await BuildAdaptive(
+            messages, new UnsupportedCheckpointClient(), new CodebaseConversationCheckpoint(), maxRequestTokens: 4_000);
 
         var state = result.Single(message => message.Role == "user" && message.Content.Contains("checkpoint revision", StringComparison.Ordinal));
         state.Content.Should().Contain("Deterministic fallback summary");
@@ -192,7 +193,8 @@ public sealed class CodebaseConversationCompactorTests
         };
         AddReadFileTurn(messages, "call-2", "README.md", 1, new string('a', 18_000));
         AddReadFileTurn(messages, "call-3", ".gitignore", 1, new string('b', 1_000));
-        var result = await BuildAdaptive(messages, new UnsupportedCheckpointClient(), new CodebaseConversationCheckpoint());
+        var result = await BuildAdaptive(
+            messages, new UnsupportedCheckpointClient(), new CodebaseConversationCheckpoint(), maxRequestTokens: 4_000);
 
         var state = result.Single(message => message.Content.Contains("checkpoint revision", StringComparison.Ordinal));
         state.Content.Should().Contain("README.md");

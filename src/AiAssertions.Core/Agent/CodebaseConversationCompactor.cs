@@ -8,7 +8,8 @@ namespace AiAssertions.Core.Agent;
 
 internal static class CodebaseConversationCompactor
 {
-    private const int MinimumAdaptiveTriggerChars = 16_000;
+    private const int DefaultCompactionThresholdTokens = 100_000;
+    private const int EstimatedCharsPerToken = 4;
     private const int MinimumSemanticSummaryChars = 1_000;
 
     private const string CheckpointSystemPrompt = """
@@ -59,16 +60,13 @@ internal static class CodebaseConversationCompactor
 
         var recentStart = FindRecentStartIndex(messages, Math.Max(recentToolCallTurns, 1));
         var requestMessages = BuildCheckpointAwareMessages(messages, checkpoint, maxCompactedStateChars);
-        var checkpointRequired = contextBudget?.MaxInputTokens is > 0
+        var inputLimit = contextBudget?.MaxInputTokens ?? maxRequestTokens;
+        var threshold = inputLimit is > 0 ? inputLimit.Value * 0.9 : DefaultCompactionThresholdTokens;
+        var inputTokens = contextBudget?.MaxInputTokens is > 0
             ? (await contextBudget.CountAsync(requestMessages, true, cancellationToken).ConfigureAwait(false)).TotalTokens
-              >= contextBudget.MaxInputTokens.Value * 0.9
-            : IsCheckpointRequired(
-                requestMessages,
-                messages,
-                checkpoint.CompactedThroughMessageIndex,
-                maxCompactedStateChars,
-                maxRequestTokens,
-                tokenEstimator);
+            : contextBudget?.EstimateTokens(requestMessages, true) ?? (tokenEstimator ?? EstimateTokens)(requestMessages);
+
+        var checkpointRequired = inputTokens >= threshold;
 
         if (checkpointRequired && recentStart <= checkpoint.CompactedThroughMessageIndex)
         {
@@ -184,30 +182,6 @@ internal static class CodebaseConversationCompactor
         };
     }
 
-    private static bool IsCheckpointRequired(
-        IReadOnlyList<AiChatMessage> requestMessages,
-        IReadOnlyList<AiChatMessage> allMessages,
-        int compactedThrough,
-        int maxCompactedStateChars,
-        int? maxRequestTokens,
-        Func<IReadOnlyList<AiChatMessage>, int>? tokenEstimator)
-    {
-        if (maxRequestTokens is > 0)
-        {
-            var estimate = (tokenEstimator ?? EstimateTokens)(requestMessages);
-            var proactiveLimit = Math.Max(1, (int)(maxRequestTokens.Value * 0.8));
-            if (estimate >= proactiveLimit)
-                return true;
-        }
-
-        long activeChars = 0;
-        for (var index = compactedThrough; index < allMessages.Count; index++)
-            activeChars += EstimateChars(allMessages[index]);
-
-        var triggerChars = Math.Max(MinimumAdaptiveTriggerChars, SaturatingMultiply(maxCompactedStateChars, 2));
-        return activeChars >= triggerChars;
-    }
-
     private static async Task<string> CreateSemanticCheckpointAsync(
         IToolCallingClient client,
         string initialUserMessage,
@@ -229,7 +203,7 @@ internal static class CodebaseConversationCompactor
 
         var inputBudget = checkpointTokenLimit is > 0 ?
             Math.Max(4_000, SaturatingMultiply(checkpointTokenLimit.Value, 3)) :
-            Math.Max(32_000, SaturatingMultiply(maxCompactedStateChars, 6));
+            DefaultCompactionThresholdTokens * EstimatedCharsPerToken;
 
         if (contextBudget?.MaxInputTokens is not > 0)
             history = TruncateMiddle(history, inputBudget);
@@ -651,18 +625,6 @@ internal static class CodebaseConversationCompactor
         }
     }
 
-    private static long EstimateChars(AiChatMessage message)
-    {
-        long chars = message.Role.Length + message.Content.Length + (message.Name?.Length ?? 0) + (message.ToolCallId?.Length ?? 0);
-        if (message.ToolCalls is null)
-            return chars;
-
-        foreach (var call in message.ToolCalls)
-            chars += call.Id.Length + call.Name.Length + call.ArgumentsJson.Length;
-
-        return chars;
-    }
-
     private static int SaturatingMultiply(int value, int multiplier) =>
         (int)Math.Min(int.MaxValue, (long)value * multiplier);
 
@@ -977,13 +939,13 @@ internal static class CodebaseConversationCompactor
     {
         var chars = message.Role.Length + message.Content.Length + (message.Name?.Length ?? 0) + (message.ToolCallId?.Length ?? 0);
 
-        if (message.ToolCalls is null)
-            return Math.Max(1, (int)Math.Ceiling(chars / 4d));
+        if (message.ToolCalls is not null)
+        {
+            foreach (var toolCall in message.ToolCalls)
+                chars += toolCall.Id.Length + toolCall.Name.Length + toolCall.ArgumentsJson.Length;
+        }
 
-        foreach (var toolCall in message.ToolCalls)
-            chars += toolCall.Id.Length + toolCall.Name.Length + toolCall.ArgumentsJson.Length;
-
-        return Math.Max(1, (int)Math.Ceiling(chars / 4d));
+        return Math.Max(1, (int)Math.Ceiling((double)chars / EstimatedCharsPerToken));
     }
 
     private static int FindRecentStartIndex(IReadOnlyList<AiChatMessage> messages, int recentToolCallTurns)
