@@ -190,7 +190,7 @@ public sealed class ExecutionTraceTests
         // Arrange.
         var agent = AiAssertionAgent
             .CreateBuilder(new HangingClient())
-            .WithTimeout(TimeSpan.FromMilliseconds(100))
+            .WithTimeout(TimeSpan.FromSeconds(1))
             .WithExecutionTrace()
             .Build();
 
