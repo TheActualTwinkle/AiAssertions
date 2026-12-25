@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace AiAssertions.Core.Tools.Codebase;
 
-internal sealed class SearchFilesToolArguments
+internal sealed record SearchFilesToolArguments
 {
     [JsonPropertyName("root")]
     public string? Root { get; init; }

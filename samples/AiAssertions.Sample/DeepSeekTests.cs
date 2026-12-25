@@ -1,53 +1,57 @@
-﻿using AiAssertions.DeepSeek.Configuration;
+using AiAssertions.DeepSeek;
 using AiAssertions.Roslyn;
 
 namespace AiAssertions.Sample;
 
-public class DeepSeekTests
+public sealed class DeepSeekTests
 {
-    public DeepSeekTests()
+    [Fact]
+    public async Task Passwords_are_never_stored_or_logged_in_plain_text()
+    {
+        // Arrange.
+        var agent = CreateAgentBuilder().Build();
+
+        // Act.
+        var result = await agent.VerifyAgainstFile("Requirements/password-registration.md");
+
+        // Assert.
+        Assert.Equal(AiAssertionVerdict.Passed, result.Verdict);
+    }
+
+    [Fact]
+    public async Task Students_should_not_modify_their_own_marks()
+    {
+        // Arrange.
+        var agent = CreateAgentBuilder()
+            .WithTimeout(TimeSpan.FromMinutes(1))
+            .Build();
+
+        // Act.
+        var result = await agent.VerifyThat("""
+            In the sample marks code, students must never be able to modify their own marks
+            or marks of other students. Only teachers and administrators may update marks.
+            """);
+
+        // Assert.
+        // This example intentionally fails because the sample allows students to change their marks.
+        Assert.Equal(AiAssertionVerdict.Passed, result.Verdict);
+    }
+
+    private static AiAssertionAgentBuilder CreateAgentBuilder()
     {
         var apiKey = Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")
-                     ?? throw new InvalidOperationException("Set DEEPSEEK_API_KEY before running DeepSeek sample tests.");
-        AiAssert
-            .Configure(
-                DeepSeekClientFactory.Create(
-                    new DeepSeekOptions
-                    {
-                        ApiKey = apiKey,
-                        Model = "deepseek-v4-pro"
-                    }))
-            .WithGlobalTimeout(TimeSpan.FromMinutes(3))
-            .WithGlobalRoslynTools()
-            .WithGlobalExecutionTrace()
-            .WithGlobalConfidenceTolerance(0.75);
-    }
+            ?? throw new InvalidOperationException("Set DEEPSEEK_API_KEY before running DeepSeek sample tests.");
 
-    [Fact]
-    public async Task AiAssertThatPasswordIsHashedAndNeverLogged_WhenPasswordIsHashedAndNeverLogged_ShouldSendTrueVerdict()
-    {
-        var result = await AiAssert
-            .OnCodebase()
-            .WithConfidenceTolerance(0.75)
-            .AgainstRequirementFile("Requirements/password-registration.md");
-
-        Assert.True(result.Verdict is CodebaseAssertionVerdict.Passed);
-    }
-
-    [Fact]
-    public async Task AiAssertThatStudentsCannotModifyMarks_WhenStudentsCanModifyMarks_ShouldSendFalseVerdict()
-    {
-        var result = await AiAssert
-            .OnCodebase()
-            .WithTimeout(TimeSpan.FromMinutes(1))
-            .That(
-                """
-                In the sample marks code,
-                students must never be able to modify their own marks
-                or marks of other students.
-                Only teachers and administrators may update marks.
-                """);
-
-        Assert.True(result.Verdict is CodebaseAssertionVerdict.Failed);
+        return AiAssertionAgent
+            .CreateBuilder(new DeepSeekClient
+            {
+                ApiKey = apiKey,
+                Model = "deepseek-v4-pro",
+                ContextWindowTokens = 1_000_000
+            })
+            .WithTimeout(TimeSpan.FromMinutes(3))
+            .WithRoslynTools()
+            .WithExecutionTrace()
+            .WithMinimumConfidence(0.75);
     }
 }

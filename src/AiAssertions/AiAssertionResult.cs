@@ -1,0 +1,41 @@
+namespace AiAssertions;
+
+/// <summary>
+/// Represents the result of an AI-powered codebase assertion.
+/// </summary>
+public sealed record AiAssertionResult
+{
+    /// <summary>
+    /// Gets the computed assertion verdict.
+    /// </summary>
+    public required AiAssertionVerdict Verdict { get; init; }
+
+    /// <summary>
+    /// Gets the model confidence used to compute the verdict.
+    /// </summary>
+    public required double Confidence { get; init; }
+
+    /// <summary>
+    /// Gets the concise model-generated explanation for the verdict.
+    /// </summary>
+    public required string Reason { get; init; }
+
+    /// <summary>
+    /// Gets the concrete code evidence returned by the model.
+    /// </summary>
+    public required IReadOnlyList<AiAssertionEvidence> Evidence { get; init; }
+
+    /// <summary>
+    /// Gets evidence that was expected or needed but not found by the model.
+    /// </summary>
+    public required IReadOnlyList<AiAssertionMissingEvidence> MissingEvidence { get; init; }
+
+    /// <summary>
+    /// Gets the optional execution trace collected for this assertion run.
+    /// </summary>
+    /// <remarks>
+    /// The trace is available when collection was enabled with <see cref="AiAssertionAgentBuilder.WithExecutionTrace"/>. It can contain prompts, source code, tool results,
+    /// and provider errors.
+    /// </remarks>
+    public AiAssertionExecutionTrace? ExecutionTrace { get; init; }
+}

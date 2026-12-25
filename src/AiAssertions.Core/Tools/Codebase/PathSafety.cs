@@ -7,7 +7,8 @@ internal static class PathSafety
     internal static string GetPortableRelativePath(string root, string path) =>
         ToPortablePath(Path.GetRelativePath(root, path));
 
-    internal static string ToPortablePath(string path) => path.Replace('\\', '/');
+    internal static string ToPortablePath(string path) =>
+        path.Replace('\\', '/');
 
     internal static string ResolveRoot(ToolExecutionContext context, string? requestedRoot)
     {
@@ -19,8 +20,8 @@ internal static class PathSafety
         var fullRoot = Path.GetFullPath(requestedRoot);
         var comparison = GetPathComparison();
 
-        if (!IsInside(fullRoot, allowedRoot, comparison)
-            || !IsInside(ResolvePhysicalPath(fullRoot), ResolvePhysicalPath(allowedRoot), comparison))
+        if (!IsInside(fullRoot, allowedRoot, comparison) ||
+            !IsInside(ResolvePhysicalPath(fullRoot), ResolvePhysicalPath(allowedRoot), comparison))
             throw new InvalidOperationException("The requested root is outside the discovered project root.");
 
         return fullRoot;
@@ -32,8 +33,8 @@ internal static class PathSafety
         var fullPath = Path.GetFullPath(Path.Combine(fullRoot, relativePath));
         var comparison = GetPathComparison();
 
-        if (!IsInside(fullPath, fullRoot, comparison)
-            || !IsInside(ResolvePhysicalPath(fullPath), ResolvePhysicalPath(fullRoot), comparison))
+        if (!IsInside(fullPath, fullRoot, comparison) ||
+            !IsInside(ResolvePhysicalPath(fullPath), ResolvePhysicalPath(fullRoot), comparison))
             throw new InvalidOperationException("The requested path is outside the project root.");
 
         return fullPath;
@@ -45,8 +46,8 @@ internal static class PathSafety
 
         while (directory is not null)
         {
-            var hasSolutionMarker = directory.EnumerateFiles("*.sln", SearchOption.TopDirectoryOnly).Any()
-                || directory.EnumerateFiles("*.slnx", SearchOption.TopDirectoryOnly).Any();
+            var hasSolutionMarker = directory.EnumerateFiles("*.sln", SearchOption.TopDirectoryOnly).Any() ||
+                directory.EnumerateFiles("*.slnx", SearchOption.TopDirectoryOnly).Any();
 
             if (hasSolutionMarker)
                 return directory.FullName;
@@ -58,8 +59,8 @@ internal static class PathSafety
 
         while (directory is not null)
         {
-            var hasRootMarker = directory.EnumerateFiles("*.csproj", SearchOption.TopDirectoryOnly).Any()
-                || Directory.Exists(Path.Combine(directory.FullName, ".git"));
+            var hasRootMarker = directory.EnumerateFiles("*.csproj", SearchOption.TopDirectoryOnly).Any() ||
+                Directory.Exists(Path.Combine(directory.FullName, ".git"));
 
             if (hasRootMarker)
                 return directory.FullName;
@@ -75,32 +76,38 @@ internal static class PathSafety
             .Any(segment => IgnoredDirectoryNames.Contains(segment));
 
     private static bool IsInside(string path, string root, StringComparison comparison) =>
-        path.Equals(root, comparison)
-        || path.StartsWith(root + Path.DirectorySeparatorChar, comparison);
+        path.Equals(root, comparison) ||
+        path.StartsWith(root + Path.DirectorySeparatorChar, comparison);
 
     private static string ResolvePhysicalPath(string path)
     {
         var fullPath = Path.GetFullPath(path);
+
         var pathRoot = Path.GetPathRoot(fullPath)
             ?? throw new InvalidOperationException("Could not determine the path root.");
+
         var relativePath = Path.GetRelativePath(pathRoot, fullPath);
+
         if (relativePath == ".")
             return pathRoot;
 
         var current = pathRoot;
+
         foreach (var segment in relativePath.Split(
-                     [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-                     StringSplitOptions.RemoveEmptyEntries))
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries))
         {
             current = Path.Combine(current, segment);
-            FileSystemInfo fileSystemInfo = Directory.Exists(current)
-                ? new DirectoryInfo(current)
-                : new FileInfo(current);
+
+            FileSystemInfo fileSystemInfo = Directory.Exists(current) ?
+                new DirectoryInfo(current) :
+                new FileInfo(current);
 
             if (!fileSystemInfo.Exists || (fileSystemInfo.Attributes & FileAttributes.ReparsePoint) == 0)
                 continue;
 
             var target = fileSystemInfo.ResolveLinkTarget(returnFinalTarget: true);
+
             if (target is not null)
                 current = target.FullName;
         }

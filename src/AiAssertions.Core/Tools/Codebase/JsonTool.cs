@@ -13,15 +13,22 @@ internal abstract class JsonTool<TArguments> : IAiTool
 
     public abstract string ParametersJsonSchema { get; }
 
-    public async ValueTask<string> ExecuteAsync(string argumentsJson, ToolExecutionContext context, CancellationToken cancellationToken = default)
+    public async ValueTask<string> ExecuteAsync(
+        string argumentsJson,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken = default)
     {
-        var arguments = string.IsNullOrWhiteSpace(argumentsJson)
-            ? new TArguments()
-            : JsonSerializer.Deserialize<TArguments>(argumentsJson, AssertionJson.Options) ?? new TArguments();
+        var arguments = string.IsNullOrWhiteSpace(argumentsJson) ?
+            new TArguments() :
+            JsonSerializer.Deserialize<TArguments>(argumentsJson, AssertionJson.Options) ?? new TArguments();
 
         var result = await ExecuteAsync(arguments, context, cancellationToken).ConfigureAwait(false);
+
         return JsonSerializer.Serialize(result, AssertionJson.Options);
     }
 
-    protected abstract ValueTask<object> ExecuteAsync(TArguments arguments, ToolExecutionContext context, CancellationToken cancellationToken);
+    protected abstract ValueTask<object> ExecuteAsync(
+        TArguments arguments,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken);
 }

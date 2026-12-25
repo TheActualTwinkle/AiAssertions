@@ -1,6 +1,6 @@
 namespace AiAssertions.Core.Agent;
 
-internal sealed class CompactedToolCoverage
+internal sealed record CompactedToolCoverage
 {
     internal required string Tool { get; init; }
 

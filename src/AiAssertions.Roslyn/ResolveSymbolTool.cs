@@ -28,6 +28,7 @@ internal sealed class ResolveSymbolTool : RoslynJsonTool<ResolveSymbolArguments>
         ArgumentException.ThrowIfNullOrWhiteSpace(arguments.Query);
         var max = Math.Clamp(arguments.MaxResults ?? 20, 1, 100);
         var state = await GetWorkspaceAsync(context, cancellationToken).ConfigureAwait(false);
+
         var symbols = await RoslynSymbolService
             .FindDeclarationsAsync(
                 state,
@@ -38,10 +39,12 @@ internal sealed class ResolveSymbolTool : RoslynJsonTool<ResolveSymbolArguments>
                 arguments.TargetFramework,
                 cancellationToken)
             .ConfigureAwait(false);
+
         var matches = symbols
             .Take(max)
             .Select(symbol => RoslynSymbolService.CreateSymbolResult(symbol, state.Solution, context.CodebaseRoot))
             .ToArray();
+
         var status = symbols.Count switch
         {
             0 when state.IsDegraded => "workspace_degraded",
@@ -49,6 +52,7 @@ internal sealed class ResolveSymbolTool : RoslynJsonTool<ResolveSymbolArguments>
             1 => "resolved",
             _ => "ambiguous"
         };
+
         var nextAction = status switch
         {
             "resolved" =>

@@ -59,7 +59,8 @@ internal sealed class RoslynWorkspaceState : IDisposable
                 token)),
             cancellationToken);
 
-    public void Dispose() => Workspace.Dispose();
+    public void Dispose() =>
+        Workspace.Dispose();
 
     private static async Task<RoslynWorkspaceState> LoadAsync(
         string codebaseRoot,
@@ -71,10 +72,12 @@ internal sealed class RoslynWorkspaceState : IDisposable
         var target = ResolveLoadTarget(codebaseRoot, configuration.WorkspacePath);
         var defaultProjectPath = ResolveOptionalProjectPath(codebaseRoot, configuration.ProjectPath);
         var health = new RoslynWorkspaceHealth();
+
         var workspace = MSBuildWorkspace.Create(new Dictionary<string, string>
         {
             ["AlwaysCompileMarkupFilesInSeparateDomain"] = "false"
         });
+
         workspace.SkipUnrecognizedProjects = true;
         workspace.LoadMetadataForReferencedProjects = false;
         workspace.RegisterWorkspaceFailedHandler(args => health.Report(args.Diagnostic));
@@ -82,12 +85,15 @@ internal sealed class RoslynWorkspaceState : IDisposable
         try
         {
             Solution solution;
+
             if (IsSolution(target))
-                solution = await workspace.OpenSolutionAsync(target, cancellationToken: cancellationToken)
+                solution = await workspace
+                    .OpenSolutionAsync(target, cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
             else
-                solution = (await workspace.OpenProjectAsync(target, cancellationToken: cancellationToken)
-                        .ConfigureAwait(false))
+                solution = (await workspace
+                    .OpenProjectAsync(target, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false))
                     .Solution;
 
             solution = RemoveUnresolvedAnalyzerReferences(solution, health);
@@ -102,9 +108,9 @@ internal sealed class RoslynWorkspaceState : IDisposable
                 solution,
                 codebaseRoot,
                 ToPortableRelativePath(codebaseRoot, target),
-                defaultProjectPath is null
-                    ? null
-                    : ToPortableRelativePath(codebaseRoot, defaultProjectPath),
+                defaultProjectPath is null ?
+                    null :
+                    ToPortableRelativePath(codebaseRoot, defaultProjectPath),
                 configuration.TargetFramework,
                 health);
         }
@@ -124,11 +130,14 @@ internal sealed class RoslynWorkspaceState : IDisposable
             var resolvedReferences = project.AnalyzerReferences
                 .Where(reference => reference.GetType().Name != "UnresolvedAnalyzerReference")
                 .ToArray();
+
             var removedCount = project.AnalyzerReferences.Count - resolvedReferences.Length;
+
             if (removedCount == 0)
                 continue;
 
             solution = solution.WithProjectAnalyzerReferences(project.Id, resolvedReferences);
+
             health.Add(
                 $"Ignored {removedCount} unresolved analyzer reference(s) in project '{project.Name}'.");
         }
@@ -174,17 +183,20 @@ internal sealed class RoslynWorkspaceState : IDisposable
             return DiscoverLoadTarget(root);
 
         var target = Path.GetFullPath(
-            Path.IsPathRooted(workspacePath)
-                ? workspacePath
-                : Path.Combine(root, workspacePath));
+            Path.IsPathRooted(workspacePath) ?
+                workspacePath :
+                Path.Combine(root, workspacePath));
+
         if (!RoslynSymbolService.IsPathInsideRoot(root, target))
             throw new ArgumentException(
                 "Roslyn workspace path must stay inside the codebase root.",
                 nameof(workspacePath));
+
         if (!File.Exists(target))
             throw new FileNotFoundException("Roslyn workspace file was not found.", target);
-        if (!IsSolution(target)
-            && !Path.GetExtension(target).Equals(".csproj", StringComparison.OrdinalIgnoreCase))
+
+        if (!IsSolution(target) &&
+            !Path.GetExtension(target).Equals(".csproj", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException(
                 "Roslyn workspace path must reference a .slnx, .sln, or .csproj file.",
                 nameof(workspacePath));
@@ -198,15 +210,18 @@ internal sealed class RoslynWorkspaceState : IDisposable
             return null;
 
         var target = Path.GetFullPath(
-            Path.IsPathRooted(projectPath)
-                ? projectPath
-                : Path.Combine(root, projectPath));
+            Path.IsPathRooted(projectPath) ?
+                projectPath :
+                Path.Combine(root, projectPath));
+
         if (!RoslynSymbolService.IsPathInsideRoot(root, target))
             throw new ArgumentException(
                 "Roslyn project path must stay inside the codebase root.",
                 nameof(projectPath));
+
         if (!File.Exists(target))
             throw new FileNotFoundException("Roslyn project file was not found.", target);
+
         if (!Path.GetExtension(target).Equals(".csproj", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException(
                 "Roslyn project path must reference a .csproj file.",
@@ -224,10 +239,12 @@ internal sealed class RoslynWorkspaceState : IDisposable
             return;
 
         var candidates = solution.Projects.Where(project => project.Language == LanguageNames.CSharp);
+
         if (projectPath is not null)
             candidates = candidates.Where(project =>
-                project.FilePath is not null
-                && RoslynSymbolService.PathsEqual(project.FilePath, projectPath));
+                project.FilePath is not null &&
+                RoslynSymbolService.PathsEqual(project.FilePath, projectPath));
+
         if (!string.IsNullOrWhiteSpace(targetFramework))
             candidates = candidates.Where(project =>
                 RoslynSymbolService.ProjectMatchesTargetFramework(project, targetFramework));
@@ -246,6 +263,7 @@ internal sealed class RoslynWorkspaceState : IDisposable
         {
             IEnumerable<string> files;
             IEnumerable<string> directories;
+
             try
             {
                 files = Directory.EnumerateFiles(directory).ToArray();
@@ -267,8 +285,8 @@ internal sealed class RoslynWorkspaceState : IDisposable
     }
 
     private static bool IsSolution(string path) =>
-        Path.GetExtension(path).Equals(".sln", StringComparison.OrdinalIgnoreCase)
-        || Path.GetExtension(path).Equals(".slnx", StringComparison.OrdinalIgnoreCase);
+        Path.GetExtension(path).Equals(".sln", StringComparison.OrdinalIgnoreCase) ||
+        Path.GetExtension(path).Equals(".slnx", StringComparison.OrdinalIgnoreCase);
 
     internal static string ToPortableRelativePath(string root, string path) =>
         Path.GetRelativePath(root, path).Replace('\\', '/');

@@ -16,6 +16,7 @@ internal sealed class GitIgnoreMatcher
             ReturnSpecialDirectories = false,
             AttributesToSkip = FileAttributes.ReparsePoint
         };
+
         var ignoreFiles = Directory
             .EnumerateFiles(root, ".gitignore", options)
             .Select(path => new
@@ -27,6 +28,7 @@ internal sealed class GitIgnoreMatcher
             .OrderBy(item => item.RelativePath.Count(character => character == '/'))
             .ThenBy(item => item.RelativePath, StringComparer.Ordinal)
             .ToArray();
+
         var rules = new List<GitIgnoreRule>();
 
         foreach (var ignoreFile in ignoreFiles)
@@ -35,9 +37,11 @@ internal sealed class GitIgnoreMatcher
                 continue;
 
             var baseDirectory = Path.GetDirectoryName(ignoreFile.RelativePath)?.Replace('\\', '/') ?? string.Empty;
+
             foreach (var rawLine in File.ReadLines(ignoreFile.Path))
             {
                 var line = rawLine.TrimEnd();
+
                 if (line.Length == 0)
                     continue;
 
@@ -47,6 +51,7 @@ internal sealed class GitIgnoreMatcher
                     continue;
 
                 var effectivePattern = line.StartsWith('!') ? line[1..] : line;
+
                 if (effectivePattern.Trim('/').Length == 0)
                     continue;
 

@@ -8,7 +8,7 @@ internal static class Program
             return await RoslynWorkerHost.RunAsync(CancellationToken.None).ConfigureAwait(false);
 
         await Console.Error.WriteLineAsync("AiAssertions.Roslyn is a library. Its executable entry point is reserved for the isolated worker process.");
-        
+
         return 2;
     }
 }

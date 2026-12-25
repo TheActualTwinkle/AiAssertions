@@ -29,4 +29,6 @@ public sealed record AiChatMessage
     /// Gets the tool calls requested by an assistant message.
     /// </summary>
     public IReadOnlyList<AiToolCall>? ToolCalls { get; init; }
+
+    internal ModelContinuation? Continuation { get; init; }
 }

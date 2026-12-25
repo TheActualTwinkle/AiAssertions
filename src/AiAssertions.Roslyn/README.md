@@ -1,71 +1,133 @@
 # AiAssertions.Roslyn
 
-Roslyn-powered semantic navigation tools for `AiAssertions` codebase agents.
+**AiAssertions.Roslyn** adds C# code navigation to [AiAssertions](../../README.md).
 
-## Installation
+The agent can find every implementation of an interface, see who calls a method and check where a type is used.
+
+## Getting started
+
+Install the package in your test project.
 
 ```shell
 dotnet add package AiAssertions.Roslyn
 ```
 
-## Usage
-
-Enable Roslyn tools for one assertion:
+Pass your model client to `AiAssertionAgent.CreateBuilder` and call `WithRoslynTools()`.
 
 ```csharp
+using AiAssertions;
 using AiAssertions.Roslyn;
 
-var result = await AiAssert
-    .OnCodebase()
+var agent = AiAssertionAgent
+    .CreateBuilder(client)
     .WithRoslynTools()
-    .That("Every implementation of IPasswordStore hashes passwords before persisting them.");
+    .Build();
+
+var result = await agent.VerifyThat(
+    "Every implementation of IPasswordStore hashes passwords before storing them.");
 ```
 
-Or enable them globally:
+In this example, the agent can use Roslyn to find the implementations of `IPasswordStore` and then read their source code to check how each one stores passwords.
+
+## Including types
+
+If you already know which types the agent should look at first, use `IncludeType`.
 
 ```csharp
-AiAssert
-    .Configure(modelClient)
-    .WithGlobalRoslynTools();
+var agent = AiAssertionAgent
+    .CreateBuilder(client)
+    .IncludeType<PasswordRegistrationService>()
+    .IncludeType("MyApp.Security.PasswordValidator")
+    .Build();
+
+var result = await agent.VerifyThat("Passwords are validated before registration.");
 ```
 
-For repositories with multiple solutions or projects, select the workspace explicitly:
+Use `IncludeType<T>()` when your test project references the type.
+
+You can also pass a name without referencing the type. `IncludeType("PasswordValidator")` matches both `PasswordValidator` and `PasswordValidator<T>` in any namespace.
+
+For partial types, the agent looks for all files containing a declaration. It includes up to `20` files in the first request, with up to `30,000` characters per file.
+It can still explore the rest of the codebase.
+
+> [!NOTE]
+> You can use `IncludeType` without calling `WithRoslynTools()`. Finding declarations only requires parsing C# files, so Roslyn doesn't load a workspace.
+
+## Configuring Roslyn
+
+By default, Roslyn looks for a solution or project under the codebase root. If your repository contains several solutions, you can select one explicitly.
 
 ```csharp
-var result = await AiAssert
-    .OnCodebase()
-    .WithRoslynTools(options =>
-        options.WorkspacePath = "src/MyProduct.slnx")
-    .That("Every implementation of IPasswordStore hashes passwords before persisting them.");
-```
-
-`WorkspacePath` accepts a `.slnx`, `.sln`, or `.csproj` path inside the codebase root. When omitted, the package automatically discovers a workspace. The selected workspace is loaded lazily and reused for the assertion run.
-
-Large or multi-targeted solutions can also select an exact source project and target framework:
-
-```csharp
-var result = await AiAssert
-    .OnCodebase()
+var agent = AiAssertionAgent
+    .CreateBuilder(client)
     .WithRoslynTools(options =>
     {
         options.WorkspacePath = "src/MyProduct.slnx";
         options.ProjectPath = "src/MyProduct/MyProduct.csproj";
         options.TargetFramework = "net10.0";
     })
-    .That("Every override of MessageHandler.HandleAsync preserves cancellation.");
+    .Build();
 ```
 
-`ProjectPath` distinguishes projects that have the same display name, such as `ref` and `src` projects. `TargetFramework` selects one multi-targeted variant. Navigation is scoped to the selected or declaring project and projects that transitively depend on it instead of scanning every document in the solution.
+| Property          | Description                                                          | By Default               |
+|-------------------|----------------------------------------------------------------------|--------------------------|
+| `WorkspacePath`   | The `.slnx`, `.sln` or `.csproj` file to load.                       | Automatic discovery      |
+| `ProjectPath`     | The C# project to use when resolving symbols and looking for usages. | Inferred from the symbol |
+| `TargetFramework` | The target framework to use for a multi-targeted project.            | Automatic                |
+| `IsolateProcess`  | Runs Roslyn in a separate worker process.                            | `true`                   |
 
-Roslyn runs in an isolated worker process by default. A compiler crash terminates the worker and is reported as a tool error without terminating the assertion process. `IsolateProcess = false` is available for controlled diagnostics, but is not recommended for normal test runs.
+Both paths are relative to the codebase root. You can also use absolute paths inside that root.
 
-## Tools
+Use `ProjectPath` to distinguish projects with the same name, such as `src/Shared.csproj` and `ref/Shared.csproj`. Roslyn searches the selected or declaring project and the loaded C# projects that depend on it, directly or indirectly.
 
-| Tool | Purpose |
-| --- | --- |
-| `resolve_symbol` | Resolves a C# type or member to an exact project-aware `symbol_id`. |
-| `find_references` | Finds semantic source references to the resolved symbol. |
-| `find_callers` | Finds symbols and source locations that call the resolved member. |
-| `find_implementations` | Finds implementations of interfaces, interface members, and overridable members. |
+Roslyn loads the workspace on the first navigation call and reuses it for the rest of the assertion.
 
-`WithRoslynTools()` and `WithGlobalRoslynTools()` also append system instructions describing when and how the model should use these tools. e includes workspace health. `workspace.status = "degraded"` or `results_complete = false` means empty or exhaustive results must not be treated as proof until the project/TFM scope or workspace diagnostics are addressed.
+> [!NOTE]
+> If the worker crashes, the agent receives a tool error and the test process keeps running. Set `IsolateProcess` to `false` only when you need to debug Roslyn in the test process.
+
+## Available tools
+
+`WithRoslynTools()` registers four tools and adds instructions on when to use them.
+
+| Tool                   | Example                                                |
+|------------------------|--------------------------------------------------------|
+| `resolve_symbol`       | Which `IPasswordStore` does this requirement refer to? |
+| `find_references`      | Where is `IPasswordStore` used?                        |
+| `find_callers`         | Which methods call `IPasswordStore.SaveAsync`?         |
+| `find_implementations` | Which classes implement `IPasswordStore`?              |
+
+The agent calls `resolve_symbol` first and passes the resulting `symbol_id` to the other tools. This lets Roslyn distinguish symbols with the same name.
+
+`find_implementations` also works with interface members and members that can be overridden.
+
+## Workspace diagnostics
+
+If the agent misses an implementation you expected it to find, enable execution tracing and check which workspace Roslyn loaded.
+
+```csharp
+var agent = AiAssertionAgent
+    .CreateBuilder(client)
+    .WithRoslynTools()
+    .WithExecutionTrace()
+    .Build();
+
+var result = await agent.VerifyThat(
+    "Every implementation of IPasswordStore hashes passwords before storing them.");
+
+foreach (var call in result.ExecutionTrace!.Entries.OfType<AiAssertionToolExecutionTraceEntry>())
+{
+    if (call.Error is not null)
+        Console.WriteLine(call.Error);
+
+    if (call.Result is { ValueKind: System.Text.Json.JsonValueKind.Object } output &&
+        output.TryGetProperty("workspace", out var workspace))
+        Console.WriteLine(workspace);
+}
+```
+
+Check `workspace.loaded_from` and `workspace.diagnostics` first. If Roslyn loaded the wrong solution or project, [configure the workspace](#configuring-roslyn) explicitly.
+
+> [!IMPORTANT]
+> If `workspace.status` is `"degraded"` or `results_complete` is `false`, an empty result doesn't prove that a symbol has no usages. Check the diagnostics before relying on the result.
+
+Results can also span multiple pages. When `has_more` is `true`, the agent needs to read the next page before drawing conclusions about all matches.

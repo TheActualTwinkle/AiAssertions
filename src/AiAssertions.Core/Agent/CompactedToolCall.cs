@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace AiAssertions.Core.Agent;
 
-internal sealed class CompactedToolCall
+internal sealed record CompactedToolCall
 {
     [JsonPropertyName("tool")]
     public string? Tool { get; init; }

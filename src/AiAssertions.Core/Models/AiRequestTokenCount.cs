@@ -1,7 +1,7 @@
 namespace AiAssertions.Core.Models;
 
 /// <summary>
-/// Describes input tokens for one request, rather than cumulative usage.
+/// Describes input tokens for a single request.
 /// </summary>
 public sealed record AiRequestTokenCount
 {
@@ -11,7 +11,7 @@ public sealed record AiRequestTokenCount
     public required long TotalTokens { get; init; }
 
     /// <summary>
-    /// Gets whether the count is estimate. Defaults to true.
+    /// Gets whether the count is an estimate. Defaults to true.
     /// </summary>
     public bool IsEstimate { get; init; } = true;
 }

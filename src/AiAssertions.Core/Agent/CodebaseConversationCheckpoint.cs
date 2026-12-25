@@ -10,19 +10,37 @@ internal sealed class CodebaseConversationCheckpoint
 
     internal int Revision { get; set; }
 
-    internal List<CompactedToolCoverage> Coverage { get; } = [];
+    internal List<CompactedToolCoverage> Coverage { get; private set; } = [];
 
-    internal Dictionary<string, int> CoverageIndexes { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, int> CoverageIndexes { get; private set; } = new(StringComparer.Ordinal);
 
-    internal void PruneCompactedPrefix(List<AiChatMessage> messages)
+    internal AiChatMessage? RetainedMessage { get; private set; }
+
+    internal CodebaseConversationCheckpoint CreateCandidate(int throughIndex) =>
+        new()
+        {
+            Revision = Revision + 1,
+            CompactedThroughMessageIndex = throughIndex,
+            SemanticSummary = SemanticSummary,
+            Coverage = Coverage.Select(item => item with { }).ToList(),
+            CoverageIndexes = new Dictionary<string, int>(CoverageIndexes, StringComparer.Ordinal)
+        };
+
+    internal void Accept(CodebaseConversationCheckpoint candidate, AiChatMessage retainedMessage)
     {
-        var removeCount = Math.Min(
-            Math.Max(CompactedThroughMessageIndex - 2, 0),
-            Math.Max(messages.Count - 2, 0));
-        if (removeCount == 0)
-            return;
+        Revision = candidate.Revision;
+        CompactedThroughMessageIndex = candidate.CompactedThroughMessageIndex;
+        SemanticSummary = candidate.SemanticSummary;
+        Coverage = candidate.Coverage;
+        CoverageIndexes = candidate.CoverageIndexes;
+        RetainedMessage = retainedMessage;
+    }
 
-        messages.RemoveRange(2, removeCount);
+    internal void UpdateHistory(List<AiChatMessage> messages, IReadOnlyList<AiChatMessage> accepted)
+    {
+        // The checkpoint is stored separately. Keep the exact tool turns the model saw.
+        messages.RemoveRange(2, messages.Count - 2);
+        messages.AddRange(accepted.Skip(3));
         CompactedThroughMessageIndex = 2;
     }
 }

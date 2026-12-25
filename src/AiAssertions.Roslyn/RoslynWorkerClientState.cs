@@ -48,10 +48,12 @@ internal sealed class RoslynWorkerClientState : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
         try
         {
             ThrowIfExited();
             var requestId = Interlocked.Increment(ref _nextRequestId);
+
             var request = new RoslynWorkerRequest
             {
                 Id = requestId,
@@ -62,18 +64,24 @@ internal sealed class RoslynWorkerClientState : IAsyncDisposable
                 ProjectPath = _configuration.ProjectPath,
                 TargetFramework = _configuration.TargetFramework
             };
-            await _input.WriteLineAsync(JsonSerializer.Serialize(request).AsMemory(), cancellationToken)
+
+            await _input
+                .WriteLineAsync(JsonSerializer.Serialize(request).AsMemory(), cancellationToken)
                 .ConfigureAwait(false);
+
             await _input.FlushAsync(cancellationToken).ConfigureAwait(false);
 
             var responseLine = await _output.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+
             if (responseLine is null)
                 throw CreateTerminatedException();
 
             var response = JsonSerializer.Deserialize<RoslynWorkerResponse>(responseLine)
                 ?? throw new InvalidOperationException("Roslyn worker returned an unreadable response.");
+
             if (response.Id != requestId)
                 throw new InvalidOperationException("Roslyn worker returned a response for a different request.");
+
             if (response.Error is not null)
                 throw new InvalidOperationException(response.Error);
 
@@ -98,6 +106,7 @@ internal sealed class RoslynWorkerClientState : IAsyncDisposable
 
         _disposed = true;
         TerminateWorker();
+
         try
         {
             await _process.WaitForExitAsync().ConfigureAwait(false);
@@ -118,6 +127,7 @@ internal sealed class RoslynWorkerClientState : IAsyncDisposable
         string codebaseRoot)
     {
         var assemblyPath = typeof(RoslynWorkerClientState).Assembly.Location;
+
         var startInfo = new ProcessStartInfo
         {
             FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
@@ -128,25 +138,27 @@ internal sealed class RoslynWorkerClientState : IAsyncDisposable
             UseShellExecute = false,
             CreateNoWindow = true
         };
+
         startInfo.ArgumentList.Add(assemblyPath);
         startInfo.ArgumentList.Add(RoslynWorkerHost.WorkerArgument);
+
         var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Failed to start the AiAssertions.Roslyn worker process.");
+
         return new RoslynWorkerClientState(process, configuration, codebaseRoot);
     }
 
     private async Task PumpStandardErrorAsync(StreamReader reader)
     {
         while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
-        {
             lock (_standardError)
             {
                 if (_standardError.Length >= MaximumCapturedStandardErrorCharacters)
                     continue;
+
                 var remaining = MaximumCapturedStandardErrorCharacters - _standardError.Length;
                 _standardError.AppendLine(line.Length <= remaining ? line : line[..remaining]);
             }
-        }
     }
 
     private void ThrowIfExited()
@@ -158,9 +170,12 @@ internal sealed class RoslynWorkerClientState : IAsyncDisposable
     private InvalidOperationException CreateTerminatedException()
     {
         string details;
+
         lock (_standardError)
             details = _standardError.ToString().Trim();
+
         var exitCode = _process.HasExited ? _process.ExitCode.ToString() : "unknown";
+
         return new InvalidOperationException(
             $"AiAssertions.Roslyn worker terminated unexpectedly (exit code {exitCode})."
             + (details.Length == 0 ? string.Empty : $" Worker stderr: {details}"));

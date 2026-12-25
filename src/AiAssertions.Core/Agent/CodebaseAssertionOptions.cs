@@ -1,24 +1,14 @@
-using AiAssertions.Core.Models;
-
 namespace AiAssertions.Core.Agent;
 
-internal sealed class CodebaseAssertionOptions
+internal sealed record CodebaseAssertionOptions
 {
-    public string? SystemPrompt { get; init; }
-
-    public string? AdditionalSystemPrompt { get; init; }
+    public string? AdditionalInstructions { get; init; }
 
     public string? WorkingDirectory { get; init; }
 
-    public int MaxToolIterations { get; init; } = 300;
+    public int MaxIterations { get; init; } = 300;
 
-    public int? MaxToolCallsPerResponse { get; init; }
-
-    public int? MaxRequestTokens { get; init; }
-
-    public Func<IReadOnlyList<AiChatMessage>, int>? RequestTokenEstimator { get; init; }
-
-    public bool ConversationCompactionEnabled { get; init; } = true;
+    public int MaxToolCallsPerIteration { get; init; } = 4;
 
     public int RecentToolCallTurns { get; init; } = 2;
 
@@ -28,13 +18,13 @@ internal sealed class CodebaseAssertionOptions
 
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(2);
 
-    public double MinimumTrueConfidence { get; init; }
+    public double MinimumPassedConfidence { get; init; }
 
-    public double MinimumFalseConfidence { get; init; }
+    public double MinimumFailedConfidence { get; init; }
 
     public bool ExecutionTraceEnabled { get; init; }
 
     public IReadOnlyList<string> IncludedPaths { get; init; } = [];
 
-    public IReadOnlyList<string> IncludedTypes { get; init; } = [];
+    public Func<string, CancellationToken, bool>? SourceFilter { get; init; }
 }

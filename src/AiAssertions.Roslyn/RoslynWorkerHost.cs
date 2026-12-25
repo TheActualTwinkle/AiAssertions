@@ -11,25 +11,31 @@ internal static class RoslynWorkerHost
     {
         ToolExecutionContext? context = null;
         RoslynToolConfiguration? configuration = null;
+
         try
         {
             while (await Console.In.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
             {
                 RoslynWorkerRequest? request = null;
                 RoslynWorkerResponse response;
+
                 try
                 {
                     request = JsonSerializer.Deserialize<RoslynWorkerRequest>(line)
                         ?? throw new InvalidOperationException("Worker request was empty.");
+
                     configuration ??= new RoslynToolConfiguration(
                         request.WorkspacePath,
                         request.ProjectPath,
                         request.TargetFramework,
                         IsolateProcess: false);
+
                     context ??= new ToolExecutionContext(request.CodebaseRoot, request.CodebaseRoot);
+
                     var result = await CreateTool(request.Tool, configuration)
                         .ExecuteInProcessAsync(request.ArgumentsJson, context, cancellationToken)
                         .ConfigureAwait(false);
+
                     response = new RoslynWorkerResponse { Id = request.Id, ResultJson = result };
                 }
                 catch (Exception exception)
@@ -54,12 +60,13 @@ internal static class RoslynWorkerHost
         }
     }
 
-    private static IRoslynInProcessTool CreateTool(string name, RoslynToolConfiguration configuration) => name switch
-    {
-        "resolve_symbol" => new ResolveSymbolTool(configuration),
-        "find_references" => new FindReferencesTool(configuration),
-        "find_callers" => new FindCallersTool(configuration),
-        "find_implementations" => new FindImplementationsTool(configuration),
-        _ => throw new ArgumentException($"Unknown Roslyn tool '{name}'.", nameof(name))
-    };
+    private static IRoslynInProcessTool CreateTool(string name, RoslynToolConfiguration configuration) =>
+        name switch
+        {
+            "resolve_symbol" => new ResolveSymbolTool(configuration),
+            "find_references" => new FindReferencesTool(configuration),
+            "find_callers" => new FindCallersTool(configuration),
+            "find_implementations" => new FindImplementationsTool(configuration),
+            _ => throw new ArgumentException($"Unknown Roslyn tool '{name}'.", nameof(name))
+        };
 }

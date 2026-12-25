@@ -10,10 +10,14 @@ internal sealed class ListProjectsTool : JsonTool<ListProjectsToolArguments>
 
     public override string ParametersJsonSchema => """{"type":"object","properties":{"root":{"type":"string","description":"Codebase root from execution_context.codebase_root. This tool searches only known project manifest filenames. If the stack does not use these manifests, the result can be empty."}}}""";
 
-    protected override async ValueTask<object> ExecuteAsync(ListProjectsToolArguments arguments, ToolExecutionContext context, CancellationToken cancellationToken)
+    protected override async ValueTask<object> ExecuteAsync(
+        ListProjectsToolArguments arguments,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken)
     {
         var root = PathSafety.ResolveRoot(context, arguments.Root);
         var indexedFiles = await context.FileIndex.GetFilesAsync(root, cancellationToken).ConfigureAwait(false);
+
         var projects = indexedFiles
             .Where(IsProjectManifest)
             .Select(path => PathSafety.GetPortableRelativePath(root, path))
@@ -27,8 +31,8 @@ internal sealed class ListProjectsTool : JsonTool<ListProjectsToolArguments>
         var fileName = Path.GetFileName(path);
         var extension = Path.GetExtension(path);
 
-        return ProjectExtensions.Contains(extension)
-            || ProjectManifestNames.Contains(fileName);
+        return ProjectExtensions.Contains(extension) ||
+            ProjectManifestNames.Contains(fileName);
     }
 
     private static readonly HashSet<string> ProjectExtensions = new(StringComparer.OrdinalIgnoreCase)

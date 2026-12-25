@@ -27,5 +27,8 @@ public interface IAiTool
     /// <param name="context">The execution context for local tool execution.</param>
     /// <param name="cancellationToken">A token used to cancel tool execution.</param>
     /// <returns>A JSON string containing the tool result.</returns>
-    ValueTask<string> ExecuteAsync(string argumentsJson, ToolExecutionContext context, CancellationToken cancellationToken = default);
+    ValueTask<string> ExecuteAsync(
+        string argumentsJson,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken = default);
 }

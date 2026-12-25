@@ -35,7 +35,7 @@ internal abstract class RoslynJsonTool<TArguments> : IAiTool, IRoslynInProcessTo
             var worker = await RoslynWorkerClientState
                 .GetAsync(context, Configuration, cancellationToken)
                 .ConfigureAwait(false);
-            
+
             return await worker.ExecuteAsync(Name, argumentsJson, cancellationToken).ConfigureAwait(false);
         }
 
@@ -47,10 +47,10 @@ internal abstract class RoslynJsonTool<TArguments> : IAiTool, IRoslynInProcessTo
         ToolExecutionContext context,
         CancellationToken cancellationToken = default)
     {
-        var arguments = string.IsNullOrWhiteSpace(argumentsJson)
-            ? new TArguments()
-            : JsonSerializer.Deserialize<TArguments>(argumentsJson, JsonOptions) ?? new TArguments();
-        
+        var arguments = string.IsNullOrWhiteSpace(argumentsJson) ?
+            new TArguments() :
+            JsonSerializer.Deserialize<TArguments>(argumentsJson, JsonOptions) ?? new TArguments();
+
         var result = await ExecuteAsync(arguments, context, cancellationToken).ConfigureAwait(false);
 
         return JsonSerializer.Serialize(result, JsonOptions);

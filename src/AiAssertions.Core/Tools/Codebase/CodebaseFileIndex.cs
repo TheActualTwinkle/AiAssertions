@@ -21,19 +21,21 @@ internal sealed class CodebaseFileIndex
         var root = Path.GetFullPath(requestedRoot);
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-        if (!root.Equals(_root, comparison)
-            && !root.StartsWith(_root + Path.DirectorySeparatorChar, comparison))
+        if (!root.Equals(_root, comparison) &&
+            !root.StartsWith(_root + Path.DirectorySeparatorChar, comparison))
             throw new InvalidOperationException("The requested root is outside the codebase index root.");
 
         Task<IReadOnlyList<string>> files;
+
         lock (_syncRoot)
-            files = includeIgnored
-                ? _filesIncludingIgnored ??= BuildAsync(includeIgnored: true, cancellationToken)
-                : _files ??= BuildAsync(includeIgnored: false, cancellationToken);
+            files = includeIgnored ?
+                _filesIncludingIgnored ??= BuildAsync(includeIgnored: true, cancellationToken) :
+                _files ??= BuildAsync(includeIgnored: false, cancellationToken);
 
         try
         {
             var indexedFiles = await files.WaitAsync(cancellationToken).ConfigureAwait(false);
+
             if (root.Equals(_root, comparison))
                 return indexedFiles;
 
@@ -44,29 +46,34 @@ internal sealed class CodebaseFileIndex
         catch
         {
             if (files.IsCanceled || files.IsFaulted)
-                lock (_syncRoot)
-                    if (includeIgnored)
-                    {
-                        if (ReferenceEquals(_filesIncludingIgnored, files))
-                            _filesIncludingIgnored = null;
-                    }
-                    else if (ReferenceEquals(_files, files))
-                    {
-                        _files = null;
-                    }
+                ClearFailedIndex(files, includeIgnored);
 
             throw;
+        }
+    }
+
+    private void ClearFailedIndex(Task<IReadOnlyList<string>> files, bool includeIgnored)
+    {
+        lock (_syncRoot)
+        {
+            if (includeIgnored && ReferenceEquals(_filesIncludingIgnored, files))
+                _filesIncludingIgnored = null;
+
+            if (!includeIgnored && ReferenceEquals(_files, files))
+                _files = null;
         }
     }
 
     private async Task<IReadOnlyList<string>> BuildAsync(bool includeIgnored, CancellationToken cancellationToken)
     {
         var gitFiles = await TryReadGitFilesAsync(includeIgnored, cancellationToken).ConfigureAwait(false);
+
         if (gitFiles is not null)
             return gitFiles;
 
         var gitIgnore = includeIgnored ? null : GitIgnoreMatcher.Load(_root);
         var files = new List<string>();
+
         var options = new EnumerationOptions
         {
             RecurseSubdirectories = true,
@@ -80,11 +87,13 @@ internal sealed class CodebaseFileIndex
             cancellationToken.ThrowIfCancellationRequested();
 
             var relativePath = Path.GetRelativePath(_root, path);
+
             if (!PathSafety.IsIgnoredPath(relativePath) && gitIgnore?.IsIgnored(relativePath) != true)
                 files.Add(Path.GetFullPath(path));
         }
 
         files.Sort(GetPathComparer());
+
         return files;
     }
 
@@ -96,16 +105,18 @@ internal sealed class CodebaseFileIndex
             return null;
 
         var trackedFiles = await TryRunGitLsFilesAsync(
-                ["--cached", "--recurse-submodules", "-z"],
-                cancellationToken)
+            ["--cached", "--recurse-submodules", "-z"],
+            cancellationToken)
             .ConfigureAwait(false);
+
         if (trackedFiles is null)
             return null;
 
         var untrackedFiles = await TryRunGitLsFilesAsync(
-                includeIgnored ? ["--others", "-z"] : ["--others", "--exclude-standard", "-z"],
-                cancellationToken)
+            includeIgnored ? ["--others", "-z"] : ["--others", "--exclude-standard", "-z"],
+            cancellationToken)
             .ConfigureAwait(false);
+
         if (untrackedFiles is null)
             return null;
 
@@ -137,6 +148,7 @@ internal sealed class CodebaseFileIndex
         process.StartInfo.ArgumentList.Add("-C");
         process.StartInfo.ArgumentList.Add(_root);
         process.StartInfo.ArgumentList.Add("ls-files");
+
         foreach (var argument in arguments)
             process.StartInfo.ArgumentList.Add(argument);
 
@@ -147,7 +159,11 @@ internal sealed class CodebaseFileIndex
 
             var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
             var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
-            await Task.WhenAll(outputTask, errorTask, process.WaitForExitAsync(cancellationToken)).ConfigureAwait(false);
+
+            await Task.WhenAll(
+                outputTask,
+                errorTask,
+                process.WaitForExitAsync(cancellationToken)).ConfigureAwait(false);
 
             if (process.ExitCode != 0)
                 return null;

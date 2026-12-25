@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using AiAssertions.Core.Abstractions;
 using AiAssertions.Core.Assertions;
 using AiAssertions.Core.Models;
 
@@ -8,8 +7,6 @@ namespace AiAssertions.Core.Agent;
 
 internal static class CodebaseConversationCompactor
 {
-    private const int DefaultCompactionThresholdTokens = 100_000;
-    private const int EstimatedCharsPerToken = 4;
     private const int MinimumSemanticSummaryChars = 1_000;
 
     private const string CheckpointSystemPrompt = """
@@ -32,181 +29,194 @@ internal static class CodebaseConversationCompactor
 
     internal static async Task<IReadOnlyList<AiChatMessage>> BuildRequestMessagesAsync(
         IReadOnlyList<AiChatMessage> messages,
-        IToolCallingClient client,
+        ModelExchangeClient client,
         CodebaseConversationCheckpoint checkpoint,
-        bool compactionEnabled,
-        int recentToolCallTurns,
-        int maxCompactedToolResultChars,
-        int maxCompactedStateChars,
-        int? maxRequestTokens,
-        Func<IReadOnlyList<AiChatMessage>, int>? tokenEstimator,
+        CodebaseAssertionOptions options,
+        CodebaseContextBudget contextBudget,
         CancellationToken cancellationToken,
-        CodebaseContextBudget? contextBudget = null)
+        RequestSize? rejectedSize = null)
     {
-        if (!compactionEnabled || messages.Count <= 2)
-            return BuildRequestMessages(
-                messages,
-                compactionEnabled,
-                recentToolCallTurns,
-                maxCompactedToolResultChars,
-                maxCompactedStateChars,
-                maxRequestTokens,
-                tokenEstimator);
+        if (messages.Count <= 2 && checkpoint.Revision == 0)
+            return messages.ToArray();
 
-        checkpoint.CompactedThroughMessageIndex = Math.Clamp(
-            checkpoint.CompactedThroughMessageIndex,
-            2,
-            messages.Count);
+        var current = BuildMessages(messages, checkpoint.CompactedThroughMessageIndex, checkpoint.RetainedMessage);
+        var recentStart = messages.Count;
 
-        var recentStart = FindRecentStartIndex(messages, Math.Max(recentToolCallTurns, 1));
-        var requestMessages = BuildCheckpointAwareMessages(messages, checkpoint, maxCompactedStateChars);
-        var inputLimit = contextBudget?.MaxInputTokens ?? maxRequestTokens;
-        var threshold = inputLimit is > 0 ? inputLimit.Value * 0.9 : DefaultCompactionThresholdTokens;
-        var inputTokens = contextBudget?.MaxInputTokens is > 0
-            ? (await contextBudget.CountAsync(requestMessages, true, cancellationToken).ConfigureAwait(false)).TotalTokens
-            : contextBudget?.EstimateTokens(requestMessages, true) ?? (tokenEstimator ?? EstimateTokens)(requestMessages);
-
-        var checkpointRequired = inputTokens >= threshold;
-
-        if (checkpointRequired && recentStart <= checkpoint.CompactedThroughMessageIndex)
+        if (rejectedSize is null)
         {
-            recentStart = FindRecentStartIndex(messages, 1);
+            var input = await contextBudget.CountAsync(current, true, cancellationToken).ConfigureAwait(false);
+
+            if (input.TotalTokens < contextBudget.MaxInputTokens * 0.9)
+                return current;
+
+            recentStart = FindRecentStartIndex(messages, Math.Max(options.RecentToolCallTurns, 1));
+
+            if (recentStart <= checkpoint.CompactedThroughMessageIndex)
+                recentStart = FindRecentStartIndex(messages, 1);
+
             if (recentStart <= checkpoint.CompactedThroughMessageIndex)
                 recentStart = messages.Count;
         }
 
-        if (checkpointRequired && recentStart > checkpoint.CompactedThroughMessageIndex)
+        var original = rejectedSize ?? await contextBudget.MeasureAsync(current, cancellationToken).ConfigureAwait(false);
+        var mustReduce = rejectedSize.HasValue || contextBudget.BlocksGeneration(original.Count);
+        var candidate = checkpoint.CreateCandidate(recentStart);
+        var budget = contextBudget.CreateIndependent();
+
+        if (recentStart > checkpoint.CompactedThroughMessageIndex)
         {
-            var compactedBatch = messages
+            var batch = messages
                 .Skip(checkpoint.CompactedThroughMessageIndex)
                 .Take(recentStart - checkpoint.CompactedThroughMessageIndex)
                 .ToArray();
 
-            RecordCoverage(checkpoint, compactedBatch);
-            checkpoint.SemanticSummary = await CreateSemanticCheckpointAsync(
-                    client,
-                    messages[1].Content,
-                    checkpoint.SemanticSummary,
-                    compactedBatch,
-                    maxCompactedToolResultChars,
-                    maxCompactedStateChars,
-                    maxRequestTokens,
-                    tokenEstimator,
-                    cancellationToken,
-                    contextBudget)
+            RecordCoverage(candidate, batch);
+
+            candidate.SemanticSummary = await CreateSemanticCheckpointAsync(
+                client,
+                messages[1].Content,
+                checkpoint.SemanticSummary,
+                batch,
+                options.MaxCompactedToolResultChars,
+                options.MaxCompactedStateChars,
+                cancellationToken,
+                budget)
                 .ConfigureAwait(false);
-            checkpoint.CompactedThroughMessageIndex = recentStart;
-            checkpoint.Revision++;
-            requestMessages = BuildCheckpointAwareMessages(messages, checkpoint, maxCompactedStateChars);
         }
 
-        if (contextBudget?.MaxInputTokens is > 0)
-            return await contextBudget.FitAsync(requestMessages, true, maxCompactedToolResultChars, cancellationToken)
-                .ConfigureAwait(false);
-
-        return maxRequestTokens is > 0
-            ? ApplyTokenLimit(requestMessages, maxRequestTokens.Value, tokenEstimator, maxCompactedToolResultChars)
-            : requestMessages;
-    }
-
-    internal static IReadOnlyList<AiChatMessage> BuildRequestMessages(
-        IReadOnlyList<AiChatMessage> messages,
-        bool compactionEnabled,
-        int recentToolCallTurns,
-        int maxCompactedToolResultChars,
-        int maxCompactedStateChars,
-        int? maxRequestTokens,
-        Func<IReadOnlyList<AiChatMessage>, int>? tokenEstimator)
-    {
-        var requestMessages = compactionEnabled
-            ? BuildCompactedRequestMessages(
-                messages,
-                recentToolCallTurns,
-                maxCompactedToolResultChars,
-                maxCompactedStateChars)
-            : messages;
-
-        return maxRequestTokens is > 0
-            ? ApplyTokenLimit(requestMessages, maxRequestTokens.Value, tokenEstimator, maxCompactedToolResultChars)
-            : requestMessages;
-    }
-
-    private static IReadOnlyList<AiChatMessage> BuildCheckpointAwareMessages(
-        IReadOnlyList<AiChatMessage> messages,
-        CodebaseConversationCheckpoint checkpoint,
-        int maxCompactedStateChars)
-    {
-        var result = new List<AiChatMessage>(messages.Count - checkpoint.CompactedThroughMessageIndex + 3)
+        foreach (var retained in CheckpointVariants(candidate, options.MaxCompactedStateChars, mustReduce))
         {
-            messages[0],
-            messages[1]
-        };
+            var request = BuildMessages(messages, recentStart, retained);
+            var size = await budget.MeasureAsync(request, cancellationToken).ConfigureAwait(false);
 
-        var checkpointMessage = BuildCheckpointMessage(checkpoint, maxCompactedStateChars);
-        if (checkpointMessage is not null)
-            result.Add(checkpointMessage);
+            if (mustReduce && recentStart < messages.Count && budget.BlocksGeneration(size.Count))
+            {
+                request = await budget
+                    .FitAsync(request, options.MaxCompactedToolResultChars, cancellationToken)
+                    .ConfigureAwait(false);
 
-        result.AddRange(messages.Skip(checkpoint.CompactedThroughMessageIndex));
+                if (request.Count <= 3 || request[2] != retained)
+                    continue;
+
+                size = await budget.MeasureAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!size.IsSmallerThan(original) || budget.BlocksGeneration(size.Count))
+                continue;
+
+            checkpoint.Accept(candidate, retained);
+            contextBudget.AcceptCompaction(budget);
+
+            return request;
+        }
+
+        return rejectedSize.HasValue ? [messages[0], messages[1]] : current;
+    }
+
+    private static IReadOnlyList<AiChatMessage> BuildMessages(
+        IReadOnlyList<AiChatMessage> messages,
+        int recentStart,
+        AiChatMessage? retained)
+    {
+        var result = new List<AiChatMessage> { messages[0], messages[1] };
+
+        if (retained is not null)
+            result.Add(retained);
+
+        result.AddRange(messages.Skip(recentStart));
+
         return result;
     }
 
-    private static AiChatMessage? BuildCheckpointMessage(
+    private static IEnumerable<AiChatMessage> CheckpointVariants(
+        CodebaseConversationCheckpoint checkpoint,
+        int maxChars,
+        bool mustReduce)
+    {
+        var full = BuildCheckpointMessage(checkpoint, maxChars);
+
+        if (full.Content.Length <= maxChars)
+            yield return full;
+
+        foreach (var evidence in CompactEvidence(checkpoint, mustReduce))
+        {
+            var content = $"Tool evidence:\n{evidence}";
+
+            if (content.Length <= maxChars)
+                yield return new AiChatMessage { Role = "user", Content = content };
+        }
+    }
+
+    private static IEnumerable<string> CompactEvidence(CodebaseConversationCheckpoint checkpoint, bool mustReduce)
+    {
+        var summary = checkpoint.SemanticSummary;
+        var coverage = checkpoint.Coverage;
+
+        if (coverage.Count > 0)
+            yield return $"{summary}\n{BuildCoverageLedger(coverage, 4_000)}";
+
+        if (!string.IsNullOrWhiteSpace(summary))
+            yield return summary;
+
+        var lines = summary.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+        var findings = lines
+            .TakeWhile(line => !line.TrimStart('#', ' ').StartsWith("Coverage", StringComparison.OrdinalIgnoreCase))
+            .Where(line => !line.Trim('#', ' ', ':').Equals("Findings", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        if (findings.Length > 0 && findings.Length < lines.Length)
+            yield return string.Join('\n', findings);
+
+        if (!mustReduce)
+            yield break;
+
+        var latest = coverage.LastOrDefault();
+
+        if (latest is not null && !string.IsNullOrWhiteSpace(latest.Outcome))
+            yield return $"{latest.Tool}: {latest.Outcome}";
+    }
+
+    private static AiChatMessage BuildCheckpointMessage(
         CodebaseConversationCheckpoint checkpoint,
         int maxCompactedStateChars)
     {
-        if (checkpoint.Revision == 0)
-            return null;
-
         var coverageBudget = Math.Max(500, maxCompactedStateChars / 3);
         var coverage = BuildCoverageLedger(checkpoint.Coverage, coverageBudget);
-        var wrapperBudget = 500 + coverage.Length;
-        var summaryBudget = Math.Max(
-            MinimumSemanticSummaryChars,
-            maxCompactedStateChars - wrapperBudget);
-        var summary = TruncateMiddle(checkpoint.SemanticSummary, summaryBudget);
-        var builder = new StringBuilder(Math.Min(SaturatingAdd(maxCompactedStateChars, 256), 32_768));
+        var builder = new StringBuilder();
 
         builder.AppendLine($"Compacted assertion checkpoint revision {checkpoint.Revision}:");
         builder.AppendLine("The semantic findings below are the retained interpretation of earlier tool evidence.");
-        builder.AppendLine(summary);
+        builder.AppendLine(checkpoint.SemanticSummary);
         builder.AppendLine();
         builder.AppendLine("Completed-call coverage ledger (deterministic):");
         builder.AppendLine(coverage);
         builder.AppendLine();
-        builder.AppendLine("Continue from this checkpoint. Do not repeat an exact completed call. If more detail is needed, use a narrower targeted search or read only the missing range.");
+        builder.AppendLine("Continue from this checkpoint. Do not repeat an exact completed call.");
+        builder.AppendLine("If more detail is needed, narrow the search or read only the missing range.");
 
         return new AiChatMessage
         {
             Role = "user",
-            Content = TruncateMiddle(builder.ToString(), maxCompactedStateChars)
+            Content = builder.ToString()
         };
     }
 
     private static async Task<string> CreateSemanticCheckpointAsync(
-        IToolCallingClient client,
+        ModelExchangeClient client,
         string initialUserMessage,
         string previousCheckpoint,
         IReadOnlyList<AiChatMessage> compactedBatch,
         int maxToolResultChars,
         int maxCompactedStateChars,
-        int? maxRequestTokens,
-        Func<IReadOnlyList<AiChatMessage>, int>? tokenEstimator,
         CancellationToken cancellationToken,
-        CodebaseContextBudget? contextBudget)
+        CodebaseContextBudget contextBudget)
     {
         var semanticBudget = Math.Max(
             MinimumSemanticSummaryChars,
             (int)Math.Min(int.MaxValue, (long)maxCompactedStateChars * 2 / 3));
 
         var history = RenderHistoryForCheckpoint(compactedBatch);
-        var checkpointTokenLimit = contextBudget?.MaxInputTokens ?? maxRequestTokens;
-
-        var inputBudget = checkpointTokenLimit is > 0 ?
-            Math.Max(4_000, SaturatingMultiply(checkpointTokenLimit.Value, 3)) :
-            DefaultCompactionThresholdTokens * EstimatedCharsPerToken;
-
-        if (contextBudget?.MaxInputTokens is not > 0)
-            history = TruncateMiddle(history, inputBudget);
 
         var prompt = new StringBuilder();
         prompt.AppendLine("Original assertion request:");
@@ -239,58 +249,44 @@ internal static class CodebaseConversationCompactor
             }
         ];
 
-        if (maxRequestTokens is > 0 && contextBudget?.MaxInputTokens is not > 0)
+        for (var attempt = 0; attempt < 4; attempt++)
         {
-            var fittedMessages = FitCheckpointRequestToTokenLimit(
-                requestMessages,
-                maxRequestTokens.Value,
-                tokenEstimator ?? EstimateTokens);
-            if (fittedMessages is null)
-                return BuildFallbackCheckpoint(
-                    previousCheckpoint,
-                    compactedBatch,
-                    maxToolResultChars,
-                    semanticBudget);
+            var count = await contextBudget.CountAsync(requestMessages, false, cancellationToken).ConfigureAwait(false);
 
-            requestMessages = fittedMessages;
-        }
+            if (count.TotalTokens <= contextBudget.MaxInputTokens)
+                break;
 
-        if (contextBudget?.MaxInputTokens is > 0)
-        {
-            for (var attempt = 0; attempt < 4; attempt++)
-            {
-                var count = await contextBudget.CountAsync(requestMessages, false, cancellationToken).ConfigureAwait(false);
-                if (count.TotalTokens <= contextBudget.MaxInputTokens.Value)
-                    break;
-                var ratio = (double)count.TotalTokens / Math.Max(1, EstimateTokens(requestMessages));
-                var fitted = FitCheckpointRequestToTokenLimit(requestMessages, contextBudget.MaxInputTokens.Value,
-                    candidate => (int)Math.Min(int.MaxValue, Math.Ceiling(EstimateTokens(candidate) * ratio * 1.05)));
-                if (fitted is null)
-                {
-                    if (count.IsEstimate)
-                        break;
-                    return BuildFallbackCheckpoint(previousCheckpoint, compactedBatch, maxToolResultChars, semanticBudget);
-                }
-                requestMessages = fitted;
-            }
-            var inputCount = await contextBudget.CountAsync(requestMessages, false, cancellationToken).ConfigureAwait(false);
-            if (contextBudget.ExceedsConfirmedLimit(inputCount))
+            var ratio = (double)count.TotalTokens / Math.Max(
+                1,
+                RequestTokenEstimator.EstimateMessages(requestMessages));
+
+            var localLimit = (int)Math.Min(int.MaxValue, contextBudget.MaxInputTokens / (ratio * 1.05));
+            var system = requestMessages[0];
+            var fitted = FitMessageToTokenLimit([system], requestMessages[1], localLimit);
+
+            if (fitted is null)
                 return BuildFallbackCheckpoint(previousCheckpoint, compactedBatch, maxToolResultChars, semanticBudget);
+
+            requestMessages = [system, fitted];
         }
+
+        var inputCount = await contextBudget
+            .CountAsync(requestMessages, false, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (contextBudget.BlocksGeneration(inputCount))
+            return BuildFallbackCheckpoint(previousCheckpoint, compactedBatch, maxToolResultChars, semanticBudget);
 
         try
         {
+            var request = new AiModelRequest { Messages = requestMessages };
+
             var response = await client
-                .GetResponseAsync(
-                    new AiTextRequest
-                    {
-                        Messages = requestMessages
-                    },
-                    cancellationToken)
-                .WaitAsync(cancellationToken)
+                .GetResponseAsync(request, inputCount, cancellationToken)
                 .ConfigureAwait(false);
 
-            var summary = NormalizeCheckpoint(response.Content);
+            var summary = NormalizeCheckpoint(response.Content ?? string.Empty);
+
             if (!string.IsNullOrWhiteSpace(summary))
                 return TruncateMiddle(summary, semanticBudget);
         }
@@ -358,6 +354,7 @@ internal static class CodebaseConversationCompactor
         int maxChars)
     {
         var builder = new StringBuilder();
+
         if (!string.IsNullOrWhiteSpace(previousCheckpoint))
         {
             builder.AppendLine(previousCheckpoint);
@@ -366,17 +363,20 @@ internal static class CodebaseConversationCompactor
 
         builder.AppendLine("Deterministic fallback summary of newly compacted calls:");
         builder.Append(BuildCompactedState(compactedBatch, maxToolResultChars, maxChars));
+
         return TruncateMiddle(builder.ToString(), maxChars);
     }
 
     private static string NormalizeCheckpoint(string content)
     {
         var value = content.Trim();
+
         if (!value.StartsWith("```", StringComparison.Ordinal))
             return value;
 
         var firstLineEnd = value.IndexOf('\n');
         var lastFence = value.LastIndexOf("```", StringComparison.Ordinal);
+
         if (firstLineEnd < 0 || lastFence <= firstLineEnd)
             return value;
 
@@ -401,11 +401,12 @@ internal static class CodebaseConversationCompactor
                 continue;
 
             var call = currentAssistant?.ToolCalls?.FirstOrDefault(candidate => candidate.Id == message.ToolCallId);
+
             if (IsErrorToolResult(message.Content))
                 continue;
 
             var tool = call?.Name ?? message.Name ?? "unknown";
-            var arguments = CanonicalizeJson(call?.ArgumentsJson ?? "{}");
+            var arguments = AssertionJson.CanonicalizeToolArguments(call?.ArgumentsJson ?? "{}");
             var key = string.Concat(tool, "\n", arguments);
             var outcome = SummarizeCoverageOutcome(tool, message.Content);
 
@@ -418,6 +419,7 @@ internal static class CodebaseConversationCompactor
             }
 
             checkpoint.CoverageIndexes.Add(key, checkpoint.Coverage.Count);
+
             checkpoint.Coverage.Add(new CompactedToolCoverage
             {
                 Tool = tool,
@@ -438,12 +440,14 @@ internal static class CodebaseConversationCompactor
             .Select(item => $"- {item.Tool} {item.ArgumentsJson}: {item.Outcome}"
                             + (item.Repetitions > 1 ? $"; repeated {item.Repetitions} times" : string.Empty))
             .ToArray();
+
         var builder = new StringBuilder();
         var omitted = 0;
 
         foreach (var entry in entries.Reverse())
         {
             var required = entry.Length + Environment.NewLine.Length;
+
             if (builder.Length + required > maxChars)
             {
                 omitted++;
@@ -466,6 +470,7 @@ internal static class CodebaseConversationCompactor
         {
             using var document = JsonDocument.Parse(content);
             var root = document.RootElement;
+
             if (root.ValueKind != JsonValueKind.Object)
                 return TruncateMiddle(content, 500);
 
@@ -492,8 +497,9 @@ internal static class CodebaseConversationCompactor
         try
         {
             using var document = JsonDocument.Parse(content);
-            return document.RootElement.ValueKind == JsonValueKind.Object
-                   && document.RootElement.TryGetProperty("error", out _);
+
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                   document.RootElement.TryGetProperty("error", out _);
         }
         catch (JsonException)
         {
@@ -510,6 +516,7 @@ internal static class CodebaseConversationCompactor
         var hasMore = GetJsonText(root, "has_more") ?? "unknown";
         var next = GetJsonText(root, "next_start_line") ?? "none";
         var truncated = GetJsonText(root, "content_truncated") ?? "unknown";
+
         return $"read {file} lines {start}-{end} of {total}; has_more={hasMore}; next_start_line={next}; content_truncated={truncated}";
     }
 
@@ -521,6 +528,7 @@ internal static class CodebaseConversationCompactor
         var next = GetJsonText(root, "next_offset") ?? "none";
         var files = ReadStringArray(root, "files", 8);
         var result = returned == "0" ? "NO MATCHES" : $"files=[{string.Join(", ", files)}]";
+
         return $"{result}; returned={returned}; offset={offset}; has_more={hasMore}; next_offset={next}";
     }
 
@@ -542,15 +550,17 @@ internal static class CodebaseConversationCompactor
             }
 
         var result = returned == "0" ? "NO MATCHES" : $"matches=[{string.Join(" | ", matches)}]";
+
         return $"{result}; returned={returned}; offset={offset}; has_more={hasMore}; next_offset={next}";
     }
 
     private static string SummarizeStringArrayCoverage(JsonElement root, string property)
     {
         var values = ReadStringArray(root, property, 12);
-        return values.Count == 0
-            ? $"{property}=EMPTY"
-            : $"{property}=[{string.Join(", ", values)}]";
+
+        return values.Count == 0 ?
+            $"{property}=EMPTY" :
+            $"{property}=[{string.Join(", ", values)}]";
     }
 
     private static IReadOnlyList<string> ReadStringArray(JsonElement root, string property, int maxItems)
@@ -566,70 +576,9 @@ internal static class CodebaseConversationCompactor
     }
 
     private static string? GetJsonText(JsonElement root, string property) =>
-        root.TryGetProperty(property, out var value) && value.ValueKind != JsonValueKind.Null
-            ? value.ValueKind == JsonValueKind.String ? value.GetString() : value.ToString()
-            : null;
-
-    private static string CanonicalizeJson(string json)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            var builder = new StringBuilder();
-            WriteCanonicalJson(document.RootElement, builder);
-            return builder.ToString();
-        }
-        catch (JsonException)
-        {
-            return json.Trim();
-        }
-    }
-
-    private static void WriteCanonicalJson(JsonElement element, StringBuilder builder)
-    {
-        switch (element.ValueKind)
-        {
-            case JsonValueKind.Object:
-                builder.Append('{');
-                var firstProperty = true;
-                foreach (var property in element.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
-                {
-                    if (!firstProperty)
-                        builder.Append(',');
-
-                    firstProperty = false;
-                    builder.Append(JsonSerializer.Serialize(property.Name, AssertionJson.Options));
-                    builder.Append(':');
-                    WriteCanonicalJson(property.Value, builder);
-                }
-
-                builder.Append('}');
-                break;
-            case JsonValueKind.Array:
-                builder.Append('[');
-                var firstItem = true;
-                foreach (var item in element.EnumerateArray())
-                {
-                    if (!firstItem)
-                        builder.Append(',');
-
-                    firstItem = false;
-                    WriteCanonicalJson(item, builder);
-                }
-
-                builder.Append(']');
-                break;
-            default:
-                builder.Append(element.GetRawText());
-                break;
-        }
-    }
-
-    private static int SaturatingMultiply(int value, int multiplier) =>
-        (int)Math.Min(int.MaxValue, (long)value * multiplier);
-
-    private static int SaturatingAdd(int left, int right) =>
-        (int)Math.Min(int.MaxValue, (long)left + right);
+        root.TryGetProperty(property, out var value) && value.ValueKind != JsonValueKind.Null ?
+            value.ValueKind == JsonValueKind.String ? value.GetString() : value.ToString() :
+            null;
 
     private static string TruncateMiddle(string value, int maxChars)
     {
@@ -637,6 +586,7 @@ internal static class CodebaseConversationCompactor
             return value;
 
         const string marker = "\n... [middle omitted by checkpoint budget] ...\n";
+
         if (maxChars <= marker.Length)
             return marker[..maxChars];
 
@@ -646,165 +596,85 @@ internal static class CodebaseConversationCompactor
 
         if (prefixLength > 0 && char.IsHighSurrogate(value[prefixLength - 1]))
             prefixLength--;
+
         var suffixStart = value.Length - suffixLength;
+
         if (suffixStart < value.Length && char.IsLowSurrogate(value[suffixStart]))
             suffixStart++;
 
         return string.Concat(value.AsSpan(0, prefixLength), marker, value.AsSpan(suffixStart));
     }
 
-    private static IReadOnlyList<AiChatMessage> BuildCompactedRequestMessages(
-        IReadOnlyList<AiChatMessage> messages,
-        int recentToolCallTurns,
-        int maxCompactedToolResultChars,
-        int maxCompactedStateChars)
-    {
-        if (messages.Count <= 2)
-            return messages;
-
-        var recentStart = FindRecentStartIndex(messages, Math.Max(recentToolCallTurns, 1));
-        var requestMessages = new List<AiChatMessage>(messages.Count - recentStart + 3)
-        {
-            messages[0],
-            messages[1]
-        };
-
-        if (recentStart > 2)
-        {
-            var compacted = BuildCompactedState(
-                messages.Skip(2).Take(recentStart - 2),
-                maxCompactedToolResultChars,
-                maxCompactedStateChars);
-
-            if (!string.IsNullOrWhiteSpace(compacted))
-                requestMessages.Add(new AiChatMessage
-                {
-                    Role = "user",
-                    Content = compacted
-                });
-        }
-
-        // The most recent tool turn is live evidence. Keep it byte-for-byte intact unless
-        // the caller explicitly configured a request token limit, in which case
-        // ApplyTokenLimit is responsible for shrinking it as a last resort.
-        requestMessages.AddRange(messages.Skip(recentStart));
-
-        return requestMessages;
-    }
-
-    private static IReadOnlyList<AiChatMessage> ApplyTokenLimit(
+    internal static IReadOnlyList<AiChatMessage> ApplyTokenLimit(
         IReadOnlyList<AiChatMessage> messages,
         int maxRequestTokens,
-        Func<IReadOnlyList<AiChatMessage>, int>? tokenEstimator,
-        int maxToolResultChars)
+        int maxToolResultChars,
+        int protectedCount = 2)
     {
-        var estimateTokens = tokenEstimator ?? EstimateTokens;
-
-        if (estimateTokens(messages) <= maxRequestTokens || messages.Count <= 2)
+        if (messages.Count <= protectedCount || RequestTokenEstimator.EstimateMessages(messages) <= maxRequestTokens)
             return messages;
 
-        var mandatoryMessages = messages.Take(2).ToList();
-        var mandatoryTokens = estimateTokens(mandatoryMessages);
+        var mandatoryMessages = messages.Take(protectedCount).ToList();
 
-        if (mandatoryTokens >= maxRequestTokens)
+        if (RequestTokenEstimator.EstimateMessages(mandatoryMessages) >= maxRequestTokens)
             return mandatoryMessages;
 
-        var historyStart = 2;
-        var checkpoint = messages.Count > 2 && IsCheckpointMessage(messages[2])
-            ? messages[2]
-            : null;
-        if (checkpoint is not null)
-            historyStart++;
-
-        var groups = BuildMessageGroups(messages.Skip(historyStart)).ToArray();
-        if (groups.Length == 0)
-        {
-            var fittedCheckpoint = checkpoint is null
-                ? null
-                : FitCheckpointToTokenLimit(mandatoryMessages, checkpoint, maxRequestTokens, estimateTokens);
-            if (fittedCheckpoint is not null)
-                mandatoryMessages.Add(fittedCheckpoint);
-
-            return mandatoryMessages;
-        }
-
+        var groups = BuildMessageGroups(messages.Skip(protectedCount)).ToArray();
         var selectedGroups = new Stack<IReadOnlyList<AiChatMessage>>();
         var newestGroup = groups[^1];
         var newestCandidate = mandatoryMessages.Concat(newestGroup).ToArray();
 
-        if (estimateTokens(newestCandidate) > maxRequestTokens)
+        if (RequestTokenEstimator.EstimateMessages(newestCandidate) > maxRequestTokens)
         {
             newestCandidate = ShrinkToolResultsToFit(
-                    newestCandidate,
-                    maxRequestTokens,
-                    estimateTokens,
-                    maxToolResultChars)
+                newestCandidate,
+                maxRequestTokens,
+                maxToolResultChars)
                 .ToArray();
 
-            if (estimateTokens(newestCandidate) > maxRequestTokens)
+            if (RequestTokenEstimator.EstimateMessages(newestCandidate) > maxRequestTokens)
                 return mandatoryMessages;
 
             newestGroup = newestCandidate.Skip(mandatoryMessages.Count).ToArray();
         }
 
-        if (checkpoint is not null)
-        {
-            var protectedMessages = mandatoryMessages.Concat(newestGroup).ToArray();
-            var fittedCheckpoint = FitCheckpointToTokenLimit(
-                protectedMessages,
-                checkpoint,
-                maxRequestTokens,
-                estimateTokens);
-            if (fittedCheckpoint is not null)
-                mandatoryMessages.Add(fittedCheckpoint);
-        }
-
         selectedGroups.Push(newestGroup);
+
         var omittedMessages = groups
             .Take(groups.Length - 1)
             .Sum(group => group.Count);
 
+        var remaining = maxRequestTokens -
+            RequestTokenEstimator.EstimateMessages(mandatoryMessages) -
+            RequestTokenEstimator.EstimateMessages(newestGroup);
+
         for (var index = groups.Length - 2; index >= 0; index--)
         {
             var group = groups[index];
-            var candidate = mandatoryMessages
-                .Concat(group)
-                .Concat(selectedGroups.SelectMany(selectedGroup => selectedGroup))
-                .ToArray();
+            var tokens = RequestTokenEstimator.EstimateMessages(group);
 
-            if (estimateTokens(candidate) <= maxRequestTokens)
-            {
-                selectedGroups.Push(group);
-                omittedMessages -= group.Count;
-            }
-            else
-            {
+            if (tokens > remaining)
                 break;
-            }
+
+            selectedGroups.Push(group);
+            omittedMessages -= group.Count;
+            remaining -= tokens;
         }
 
-        var omittedNotice = new AiChatMessage
+        var result = new List<AiChatMessage>(messages.Count);
+        result.AddRange(mandatoryMessages);
+
+        if (omittedMessages > 0)
         {
-            Role = "user",
-            Content = $"Earlier conversation history was omitted to stay within the configured request token limit. Omitted messages: {omittedMessages}."
-        };
+            var notice = new AiChatMessage
+            {
+                Role = "user",
+                Content = $"Earlier messages omitted to stay within the input limit: {omittedMessages}."
+            };
 
-        var result = new List<AiChatMessage>(messages.Count)
-        {
-            mandatoryMessages[0],
-            mandatoryMessages[1]
-        };
-
-        if (mandatoryMessages.Count > 2)
-            result.Add(mandatoryMessages[2]);
-
-        var resultWithOmittedNotice = result
-            .Append(omittedNotice)
-            .Concat(selectedGroups.SelectMany(group => group))
-            .ToArray();
-
-        if (omittedMessages > 0 && estimateTokens(resultWithOmittedNotice) <= maxRequestTokens)
-            result.Add(omittedNotice);
+            if (RequestTokenEstimator.EstimateMessage(notice) <= remaining)
+                result.Add(notice);
+        }
 
         foreach (var group in selectedGroups)
             result.AddRange(group);
@@ -812,87 +682,35 @@ internal static class CodebaseConversationCompactor
         return result;
     }
 
-    private static bool IsCheckpointMessage(AiChatMessage message) =>
-        message.Role == "user"
-        && (message.Content.StartsWith("Compacted assertion checkpoint", StringComparison.Ordinal)
-            || message.Content.StartsWith("Compacted assertion state", StringComparison.Ordinal));
-
-    private static AiChatMessage? FitCheckpointToTokenLimit(
+    private static AiChatMessage? FitMessageToTokenLimit(
         IReadOnlyList<AiChatMessage> mandatoryMessages,
-        AiChatMessage checkpoint,
-        int maxRequestTokens,
-        Func<IReadOnlyList<AiChatMessage>, int> estimateTokens)
+        AiChatMessage message,
+        int maxRequestTokens)
     {
-        if (estimateTokens(mandatoryMessages.Append(checkpoint).ToArray()) <= maxRequestTokens)
-            return checkpoint;
+        var remaining = maxRequestTokens - RequestTokenEstimator.EstimateMessages(mandatoryMessages);
+
+        if (RequestTokenEstimator.EstimateMessage(message) <= remaining)
+            return message;
 
         var low = 0;
-        var high = checkpoint.Content.Length;
+        var high = message.Content.Length;
         AiChatMessage? best = null;
 
         while (low <= high)
         {
             var length = low + ((high - low) / 2);
-            var candidate = checkpoint with { Content = TruncateMiddle(checkpoint.Content, length) };
-            var request = mandatoryMessages.Append(candidate).ToArray();
+            var candidate = message with { Content = TruncateMiddle(message.Content, length) };
 
-            if (estimateTokens(request) <= maxRequestTokens)
+            if (RequestTokenEstimator.EstimateMessage(candidate) <= remaining)
             {
                 best = candidate;
                 low = length + 1;
             }
             else
-            {
                 high = length - 1;
-            }
         }
 
         return best;
-    }
-
-    private static IReadOnlyList<AiChatMessage>? FitCheckpointRequestToTokenLimit(
-        IReadOnlyList<AiChatMessage> messages,
-        int maxRequestTokens,
-        Func<IReadOnlyList<AiChatMessage>, int> estimateTokens)
-    {
-        if (estimateTokens(messages) <= maxRequestTokens)
-            return messages;
-
-        var system = messages[0];
-        var user = messages[1];
-        var emptyRequest = new[]
-        {
-            system,
-            user with { Content = string.Empty }
-        };
-        if (estimateTokens(emptyRequest) > maxRequestTokens)
-            return null;
-
-        var low = 0;
-        var high = user.Content.Length;
-        IReadOnlyList<AiChatMessage> best = emptyRequest;
-
-        while (low <= high)
-        {
-            var length = low + ((high - low) / 2);
-            IReadOnlyList<AiChatMessage> candidate =
-            [
-                system,
-                user with { Content = TruncateMiddle(user.Content, length) }
-            ];
-
-            if (estimateTokens(candidate) <= maxRequestTokens)
-            {
-                best = candidate;
-                low = length + 1;
-            }
-            else
-            {
-                high = length - 1;
-            }
-        }
-
-        return estimateTokens(best) <= maxRequestTokens ? best : null;
     }
 
     private static IEnumerable<IReadOnlyList<AiChatMessage>> BuildMessageGroups(IEnumerable<AiChatMessage> messages)
@@ -930,22 +748,6 @@ internal static class CodebaseConversationCompactor
 
         if (pending.Count > 0)
             yield return pending.ToArray();
-    }
-
-    internal static int EstimateTokens(IReadOnlyList<AiChatMessage> messages) =>
-        messages.Sum(EstimateTokens);
-
-    private static int EstimateTokens(AiChatMessage message)
-    {
-        var chars = message.Role.Length + message.Content.Length + (message.Name?.Length ?? 0) + (message.ToolCallId?.Length ?? 0);
-
-        if (message.ToolCalls is not null)
-        {
-            foreach (var toolCall in message.ToolCalls)
-                chars += toolCall.Id.Length + toolCall.Name.Length + toolCall.ArgumentsJson.Length;
-        }
-
-        return Math.Max(1, (int)Math.Ceiling((double)chars / EstimatedCharsPerToken));
     }
 
     private static int FindRecentStartIndex(IReadOnlyList<AiChatMessage> messages, int recentToolCallTurns)
@@ -988,6 +790,7 @@ internal static class CodebaseConversationCompactor
                 continue;
 
             var toolCall = currentAssistant?.ToolCalls?.FirstOrDefault(call => call.Id == message.ToolCallId);
+
             if (IsErrorToolResult(message.Content))
                 continue;
 
@@ -1052,10 +855,12 @@ internal static class CodebaseConversationCompactor
             return content;
 
         const string marker = "... [truncated]";
+
         if (maxChars <= marker.Length)
             return marker[..maxChars];
 
         var prefixLength = maxChars - marker.Length;
+
         if (prefixLength > 0 && char.IsHighSurrogate(content[prefixLength - 1]))
             prefixLength--;
 
@@ -1065,15 +870,15 @@ internal static class CodebaseConversationCompactor
     private static IReadOnlyList<AiChatMessage> ShrinkToolResultsToFit(
         IReadOnlyList<AiChatMessage> messages,
         int maxRequestTokens,
-        Func<IReadOnlyList<AiChatMessage>, int> estimateTokens,
         int maxToolResultChars)
     {
         var result = messages.ToArray();
+
         var originalContents = result
             .Select(message => message.Content)
             .ToArray();
 
-        for (var attempt = 0; attempt < 64 && estimateTokens(result) > maxRequestTokens; attempt++)
+        for (var attempt = 0; attempt < 64 && RequestTokenEstimator.EstimateMessages(result) > maxRequestTokens; attempt++)
         {
             var candidate = result
                 .Select((message, index) => (message, index))
@@ -1086,6 +891,7 @@ internal static class CodebaseConversationCompactor
 
             var currentLength = candidate.message.Content.Length;
             var targetLength = Math.Max(32, Math.Min(maxToolResultChars, currentLength / 2));
+
             if (targetLength >= currentLength)
                 targetLength = Math.Max(32, currentLength - 32);
 
@@ -1104,6 +910,7 @@ internal static class CodebaseConversationCompactor
             return content;
 
         var emptyPayload = SerializeTruncatedToolResult(content.Length, string.Empty);
+
         if (emptyPayload.Length > maxChars)
             return "{\"truncated\":true}";
 
@@ -1115,19 +922,19 @@ internal static class CodebaseConversationCompactor
         {
             var probeLength = low + ((high - low) / 2);
             var prefixLength = probeLength;
+
             if (prefixLength > 0 && char.IsHighSurrogate(content[prefixLength - 1]))
                 prefixLength--;
 
             var candidate = SerializeTruncatedToolResult(content.Length, content[..prefixLength]);
+
             if (candidate.Length <= maxChars)
             {
                 best = candidate;
                 low = probeLength + 1;
             }
             else
-            {
                 high = probeLength - 1;
-            }
         }
 
         return best;
@@ -1151,5 +958,4 @@ internal static class CodebaseConversationCompactor
                 omitted_tool_calls = omittedToolCalls
             },
             AssertionJson.Options);
-
 }

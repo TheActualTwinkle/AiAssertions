@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace AiAssertions.Roslyn;
 
-internal sealed class SymbolNavigationArguments
+internal sealed record SymbolNavigationArguments
 {
     [JsonPropertyName("symbol_id")]
     public string? SymbolId { get; init; }

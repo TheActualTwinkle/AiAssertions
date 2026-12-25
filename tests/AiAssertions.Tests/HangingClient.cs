@@ -3,8 +3,12 @@ using AiAssertions.Core.Models;
 
 namespace AiAssertions.Tests;
 
-internal sealed class HangingClient : IToolCallingClient
+internal sealed class HangingClient : IAiModelClient
 {
+    public int ContextWindowTokens { get; init; } = 128_000;
+
+    public int? MaxInputTokens { get; init; }
+
     public AiModelRequestMetadata? RequestMetadata { get; init; } = new()
     {
         Provider = "Test",
@@ -12,13 +16,8 @@ internal sealed class HangingClient : IToolCallingClient
         Temperature = 0.5
     };
 
-    public Task<AiToolResponse> GetToolResponseAsync(
-        AiToolRequest request,
+    public Task<AiModelResponse> GetResponseAsync(
+        AiModelRequest request,
         CancellationToken cancellationToken = default) =>
-        new TaskCompletionSource<AiToolResponse>(TaskCreationOptions.RunContinuationsAsynchronously).Task;
-
-    public Task<AiTextResponse> GetResponseAsync(
-        AiTextRequest request,
-        CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException();
+        new TaskCompletionSource<AiModelResponse>(TaskCreationOptions.RunContinuationsAsynchronously).Task;
 }

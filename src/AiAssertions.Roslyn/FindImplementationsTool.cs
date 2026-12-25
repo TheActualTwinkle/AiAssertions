@@ -30,35 +30,42 @@ internal sealed class FindImplementationsTool : RoslynJsonTool<SymbolNavigationA
         ArgumentException.ThrowIfNullOrWhiteSpace(arguments.SymbolId);
         var (offset, max) = RoslynSymbolService.ValidatePage(arguments.Offset, arguments.MaxResults);
         var state = await GetWorkspaceAsync(context, cancellationToken).ConfigureAwait(false);
+
         var symbol = await RoslynSymbolService
             .ResolveSymbolIdAsync(state.Solution, arguments.SymbolId, cancellationToken)
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 $"Symbol ID '{arguments.SymbolId}' was not found. Call resolve_symbol again for the loaded solution.");
+
         var scope = RoslynSymbolService.CreateNavigationScope(
             state,
             symbol,
             arguments.ProjectPath,
             arguments.TargetFramework);
+
         var foundImplementations = await SymbolFinder
             .FindImplementationsAsync(symbol, state.Solution, scope.Projects, cancellationToken)
             .ConfigureAwait(false);
-        var foundOverrides = IsOverridableMember(symbol)
-            ? await SymbolFinder
+
+        var foundOverrides = IsOverridableMember(symbol) ?
+            await SymbolFinder
                 .FindOverridesAsync(symbol, state.Solution, scope.Projects, cancellationToken)
-                .ConfigureAwait(false)
-            : [];
+                .ConfigureAwait(false) :
+            [];
+
         var implementations = foundImplementations
             .Concat(foundOverrides)
             .Where(implementation => implementation.Locations.Any(location =>
-                location.IsInSource
-                && RoslynSymbolService.IsPathInsideRoot(context.CodebaseRoot, location.SourceTree?.FilePath)))
+                location.IsInSource &&
+                RoslynSymbolService.IsPathInsideRoot(context.CodebaseRoot, location.SourceTree?.FilePath)))
             .GroupBy(RoslynSymbolService.CreateSourceSymbolIdentity, StringComparer.Ordinal)
             .Select(group => group.First())
             .OrderBy(implementation => implementation.ToDisplayString(), StringComparer.Ordinal)
             .ToArray();
+
         var page = implementations.Skip(offset).Take(max + 1).ToArray();
         var hasMore = page.Length > max;
+
         var results = page
             .Take(max)
             .Select(implementation => RoslynSymbolService.CreateSymbolResult(
@@ -81,11 +88,12 @@ internal sealed class FindImplementationsTool : RoslynJsonTool<SymbolNavigationA
         };
     }
 
-    private static bool IsOverridableMember(ISymbol symbol) => symbol switch
-    {
-        IMethodSymbol method => method.IsAbstract || method.IsVirtual || method.IsOverride,
-        IPropertySymbol property => property.IsAbstract || property.IsVirtual || property.IsOverride,
-        IEventSymbol @event => @event.IsAbstract || @event.IsVirtual || @event.IsOverride,
-        _ => false
-    };
+    private static bool IsOverridableMember(ISymbol symbol) =>
+        symbol switch
+        {
+            IMethodSymbol method => method.IsAbstract || method.IsVirtual || method.IsOverride,
+            IPropertySymbol property => property.IsAbstract || property.IsVirtual || property.IsOverride,
+            IEventSymbol @event => @event.IsAbstract || @event.IsVirtual || @event.IsOverride,
+            _ => false
+        };
 }

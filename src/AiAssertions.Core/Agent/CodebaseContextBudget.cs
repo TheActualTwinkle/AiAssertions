@@ -1,149 +1,177 @@
-using System.Text.Json;
 using AiAssertions.Core.Abstractions;
 using AiAssertions.Core.Models;
 
 namespace AiAssertions.Core.Agent;
 
-internal sealed class CodebaseContextBudget(
-    IToolCallingClient client,
-    IReadOnlyList<AiToolDefinition> tools,
-    int? maxInputTokens,
-    Func<IReadOnlyList<AiChatMessage>, int>? tokenEstimator)
+/// <summary>
+/// Tracks the exact prefix sent by one check. Summaries never update its usage.
+/// </summary>
+internal sealed class CodebaseContextBudget(IAiModelClient client, IReadOnlyList<AiToolDefinition> tools)
 {
-    internal int? MaxInputTokens { get; } = maxInputTokens;
+    private AiToolDefinition[] _definitions = tools.ToArray();
+    private int _toolTokens = RequestTokenEstimator.EstimateTools(tools);
+    private IReadOnlyList<AiChatMessage>? _sent;
+    private long? _promptTokens;
+    private RequestMeasurement? _measurement;
 
-    private readonly Func<IReadOnlyList<AiChatMessage>, int> _estimate = tokenEstimator ?? CodebaseConversationCompactor.EstimateTokens;
-    private readonly int _toolTokens = (int)Math.Min(int.MaxValue, (JsonSerializer.Serialize(tools).Length + 3L) / 4);
-    private IReadOnlyList<AiChatMessage>? _lastMessages;
-    private int _lastMessageCount;
-    private bool _lastIncludeTools;
-    private AiRequestTokenCount? _lastCount;
+    internal int MaxInputTokens { get; } = Math.Min(
+        client.MaxInputTokens ?? int.MaxValue,
+        client.ContextWindowTokens - client.ContextWindowTokens / 10);
 
-    internal static async Task<CodebaseContextBudget> CreateAsync(
-        IToolCallingClient client,
-        IReadOnlyList<AiToolDefinition> tools,
-        int? configuredLimit,
-        Func<IReadOnlyList<AiChatMessage>, int>? tokenEstimator,
+    internal void RecordUsage(IReadOnlyList<AiChatMessage> sent, AiModelResponse response)
+    {
+        var tokens = response.Metadata?.Usage?.PromptTokens;
+
+        if (tokens is not > 0 && _measurement is { IncludesTools: true, Count.IsEstimate: false } &&
+            sent.SequenceEqual(_measurement.Messages))
+            tokens = _measurement.Count.TotalTokens;
+
+        if (tokens is > 0)
+        {
+            _sent = sent.ToArray();
+            _promptTokens = tokens;
+        }
+        else if (!ExtendsHistory(sent))
+            Reset();
+
+        _measurement = null;
+    }
+
+    internal void Reset()
+    {
+        _sent = null;
+        _promptTokens = null;
+        _measurement = null;
+    }
+
+    private bool ExtendsHistory(IReadOnlyList<AiChatMessage> messages) =>
+        _sent is not null && messages.Count >= _sent.Count && messages.Take(_sent.Count).SequenceEqual(_sent);
+
+    internal CodebaseContextBudget CreateIndependent() =>
+        new(client, tools);
+
+    internal void AcceptCompaction(CodebaseContextBudget candidate)
+    {
+        Reset();
+        _measurement = candidate._measurement;
+    }
+
+    internal bool BlocksGeneration(AiRequestTokenCount count) =>
+        count.TotalTokens > client.MaxInputTokens ||
+        !count.IsEstimate && count.TotalTokens > MaxInputTokens;
+
+    internal async Task<RequestSize> MeasureAsync(
+        IReadOnlyList<AiChatMessage> messages,
         CancellationToken cancellationToken)
     {
-        AiModelContextLimits? limits = null;
+        // Usage-based deltas and full local estimates cannot be compared across compaction.
+        var count = await CountAsync(messages, true, cancellationToken, checkProvider: true).ConfigureAwait(false);
+        var localTokens = (long)RequestTokenEstimator.EstimateMessages(messages) + _toolTokens;
 
-        try
-        {
-            limits = await client.GetContextLimitsAsync(cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Discovery is optional for existing/custom providers.
-        }
-
-        long? inputLimit = configuredLimit is > 0 ? configuredLimit : null;
-
-        if (limits?.MaxInputTokens is > 0)
-            inputLimit = inputLimit is null ? limits.MaxInputTokens : Math.Min(inputLimit.Value, limits.MaxInputTokens.Value);
-
-        if (limits?.ContextWindowTokens is > 0)
-        {
-            // Reserve room for generation when the server advertises a combined window.
-            var reserve = Math.Max(1, limits.ContextWindowTokens.Value / 10);
-
-            if (limits.MaxOutputTokens is > 0)
-                reserve = Math.Min(reserve, limits.MaxOutputTokens.Value);
-
-            var usable = Math.Max(1, limits.ContextWindowTokens.Value - reserve);
-            inputLimit = inputLimit is null ? usable : Math.Min(inputLimit.Value, usable);
-        }
-
-        return new CodebaseContextBudget(
-            client, tools,
-            inputLimit is > 0 ? (int)Math.Min(int.MaxValue, inputLimit.Value) : null, tokenEstimator);
+        return new RequestSize(count, localTokens, _measurement!.CountedByProvider);
     }
 
     internal async Task<AiRequestTokenCount> CountAsync(
         IReadOnlyList<AiChatMessage> messages,
         bool includeTools,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool checkProvider = false)
     {
-        if (_lastCount is not null &&
-            ReferenceEquals(messages, _lastMessages) &&
-            messages.Count == _lastMessageCount &&
-            includeTools == _lastIncludeTools)
-            return _lastCount;
+        cancellationToken.ThrowIfCancellationRequested();
 
-        AiRequestTokenCount? result = null;
-
-        try
+        if (includeTools && !tools.SequenceEqual(_definitions))
         {
-            result = includeTools ?
-                await client.CountTokensAsync(new AiToolRequest { Messages = messages, Tools = tools }, cancellationToken)
-                    .WaitAsync(cancellationToken).ConfigureAwait(false) :
-                await client.CountTokensAsync(new AiTextRequest { Messages = messages }, cancellationToken)
-                    .WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Use the existing local estimator if optional counting fails.
+            Reset();
+            _definitions = tools.ToArray();
+            _toolTokens = RequestTokenEstimator.EstimateTools(_definitions);
         }
 
-        _lastCount = result is { TotalTokens: >= 0 }
-            ? result
-            : new AiRequestTokenCount
+        if (_measurement is { } cached && (!checkProvider || cached.ProviderChecked) &&
+            cached.IncludesTools == includeTools && messages.SequenceEqual(cached.Messages))
+            return cached.Count;
+
+        if (includeTools && !ExtendsHistory(messages))
+            Reset();
+
+        var extendsHistory = includeTools && _sent is not null;
+
+        var estimate = extendsHistory && _promptTokens is > 0 ?
+            _promptTokens.Value + RequestTokenEstimator.EstimateMessages(messages, _sent!.Count) :
+            (long)RequestTokenEstimator.EstimateMessages(messages) + (includeTools ? _toolTokens : 0);
+
+        AiRequestTokenCount? count = null;
+        var providerChecked = checkProvider || !extendsHistory || estimate >= MaxInputTokens * 0.8;
+
+        if (providerChecked)
+        {
+            var request = new AiModelRequest
             {
-                TotalTokens = EstimateTokens(messages, includeTools),
-                IsEstimate = true
+                Messages = messages,
+                Tools = includeTools ? tools : []
             };
 
-        _lastMessages = messages;
-        _lastMessageCount = messages.Count;
-        _lastIncludeTools = includeTools;
+            try
+            {
+                count = await client
+                    .CountTokensAsync(request, cancellationToken)
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // A failed optional counter should not prevent a model request.
+            }
+        }
 
-        return _lastCount;
+        var countedByProvider = count is { TotalTokens: >= 0 };
+
+        if (!countedByProvider)
+            count = new AiRequestTokenCount { TotalTokens = estimate, IsEstimate = true };
+
+        _measurement = new RequestMeasurement(messages.ToArray(), includeTools, count!, providerChecked, countedByProvider);
+
+        return _measurement.Count;
     }
-
-    internal long EstimateTokens(IReadOnlyList<AiChatMessage> messages, bool includeTools) =>
-        Math.Max(0, (long)_estimate(messages)) + (includeTools ? _toolTokens : 0);
-
-    internal bool ExceedsConfirmedLimit(AiRequestTokenCount count) =>
-        !count.IsEstimate && MaxInputTokens is > 0 && count.TotalTokens > MaxInputTokens.Value;
 
     internal async Task<IReadOnlyList<AiChatMessage>> FitAsync(
         IReadOnlyList<AiChatMessage> messages,
-        bool includeTools,
         int maxToolResultChars,
         CancellationToken cancellationToken)
     {
-        if (MaxInputTokens is not > 0)
-            return messages;
+        // The system prompt, requirement and selected evidence must survive together.
+        const int protectedCount = 3;
 
-        // Server counts guide the existing protocol-aware fitting logic. Recount each
-        // candidate rather than assuming a character estimate is the model's tokenizer.
-        for (var attempt = 0; attempt < 8; attempt++)
+        for (var attempt = 0; attempt < 8 && messages.Count > protectedCount; attempt++)
         {
-            var count = await CountAsync(messages, includeTools, cancellationToken).ConfigureAwait(false);
+            var count = await CountAsync(messages, true, cancellationToken).ConfigureAwait(false);
 
-            if (count.TotalTokens <= MaxInputTokens.Value ||
-                messages.Count <= 2)
-                return messages;
+            if (count.TotalTokens <= MaxInputTokens)
+                break;
 
-            var mandatory = messages.Take(2).ToArray();
-            var mandatoryCount = await CountAsync(mandatory, includeTools, cancellationToken).ConfigureAwait(false);
+            var mandatory = messages.Take(protectedCount).ToArray();
+            var mandatoryCount = await CountAsync(mandatory, true, cancellationToken).ConfigureAwait(false);
 
-            if (mandatoryCount.TotalTokens >= MaxInputTokens.Value)
-                // An estimate alone must not discard the entire investigation history.
-                return mandatoryCount.IsEstimate ? messages : mandatory;
+            if (mandatoryCount.TotalTokens >= MaxInputTokens)
+                return mandatoryCount.IsEstimate && !BlocksGeneration(count) ? messages : mandatory;
 
-            var mandatoryEstimate = Math.Max(0, _estimate(mandatory));
-            var variableEstimate = Math.Max(0, (long)_estimate(messages) - mandatoryEstimate);
+            var fixedSize = RequestTokenEstimator.EstimateMessages(mandatory);
+            var historySize = RequestTokenEstimator.EstimateMessages(messages) - fixedSize;
 
-            var target = mandatoryEstimate + variableEstimate
-                * ((double)(MaxInputTokens.Value - mandatoryCount.TotalTokens)
-                   / Math.Max(1, count.TotalTokens - mandatoryCount.TotalTokens)) * 0.9;
+            var ratio = (double)(MaxInputTokens - mandatoryCount.TotalTokens) /
+                Math.Max(1, count.TotalTokens - mandatoryCount.TotalTokens);
 
-            messages = CodebaseConversationCompactor.BuildRequestMessages(
+            var target = fixedSize + (int)(historySize * ratio * 0.9);
+
+            var fitted = CodebaseConversationCompactor.ApplyTokenLimit(
                 messages,
-                false, 1,
-                maxToolResultChars, 16_000,
-                (int)Math.Clamp(target, 1, int.MaxValue), _estimate);
+                target,
+                maxToolResultChars,
+                protectedCount);
+
+            if (fitted.SequenceEqual(messages))
+                break;
+
+            messages = fitted;
         }
 
         return messages;

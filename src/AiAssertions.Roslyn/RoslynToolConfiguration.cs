@@ -6,11 +6,12 @@ internal sealed record RoslynToolConfiguration(
     string? TargetFramework,
     bool IsolateProcess)
 {
-    internal static RoslynToolConfiguration Create(RoslynToolsOptions options) => new(
-        Normalize(options.WorkspacePath),
-        Normalize(options.ProjectPath),
-        Normalize(options.TargetFramework),
-        options.IsolateProcess);
+    internal static RoslynToolConfiguration Create(RoslynToolsOptions options) =>
+        new(
+            Normalize(options.WorkspacePath),
+            Normalize(options.ProjectPath),
+            Normalize(options.TargetFramework),
+            options.IsolateProcess);
 
     internal string Identity => string.Join(
         "|",

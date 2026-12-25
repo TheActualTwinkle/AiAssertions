@@ -3,7 +3,7 @@ namespace AiAssertions.Roslyn;
 /// <summary>
 /// Configures Roslyn-backed code navigation tools.
 /// </summary>
-public sealed class RoslynToolsOptions
+public sealed record RoslynToolsOptions
 {
     /// <summary>
     /// Gets or sets the solution or C# project to load, relative to the codebase root or as an absolute path

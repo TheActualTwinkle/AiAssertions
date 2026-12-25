@@ -1,5 +1,5 @@
-using AiAssertions.Core.Agent;
 using AiAssertions.Core.Abstractions;
+using AiAssertions.Core.Agent;
 using AiAssertions.Core.Models;
 using FluentAssertions;
 using Xunit;
@@ -9,204 +9,206 @@ namespace AiAssertions.Tests;
 public sealed class CodebaseConversationCompactorTests
 {
     [Fact]
-    public async Task BuildRequestMessagesAsync_WhenHistoryIsBelowTrigger_ShouldKeepFullHistory()
+    public async Task Short_histories_reach_the_model_unchanged()
     {
-        var messages = new List<AiChatMessage>
-        {
-            Message("system", "system prompt"),
-            Message("user", "requirement")
-        };
+        // Arrange.
+        var messages = StartConversation();
         AddReadFileTurn(messages, "call-1", "README.md", 1, new string('x', 200));
         AddReadFileTurn(messages, "call-2", ".gitignore", 1, new string('y', 200));
-        var client = new CheckpointClient("unused");
+        var client = CreateSummaryClient("unused");
 
-        var result = await BuildAdaptive(messages, client, new CodebaseConversationCheckpoint());
+        // Act.
+        var result = await CompactAsync(messages, client);
 
+        // Assert.
         result.Should().Equal(messages);
         client.Requests.Should().BeEmpty();
     }
 
     [Fact]
-    public async Task BuildRequestMessagesAsync_WhenHistoryCrossesTrigger_ShouldCreateDurableCheckpoint()
+    public async Task Summaries_preserve_evidence_across_iterations()
     {
-        var messages = new List<AiChatMessage>
-        {
-            Message("system", "system prompt"),
-            Message("user", "README commands and paths must be valid")
-        };
+        // Arrange.
+        var messages = StartConversation();
         AddReadFileTurn(messages, "call-1", "README.md", 1, new string('a', 9_000));
         AddReadFileTurn(messages, "call-2", "README.md", 121, new string('b', 9_000));
         AddReadFileTurn(messages, "call-3", ".gitignore", 1, new string('c', 1_000));
-        var client = new CheckpointClient(
-            "Findings\n- README.md lines 1-240 were inspected.\nCoverage\n- Continue with remaining checks.\nUnresolved\n- Verify paths.");
+        var client = CreateSummaryClient("README.md lines 1-240 were inspected.");
         var checkpoint = new CodebaseConversationCheckpoint();
 
-        var result = await BuildAdaptive(messages, client, checkpoint, maxRequestTokens: 4_000);
+        var accepted = await CompactAsync(messages, client, checkpoint);
+        checkpoint.UpdateHistory(messages, accepted);
 
+        // Act.
+        var next = await CompactAsync(messages, client, checkpoint);
+
+        // Assert.
         client.Requests.Should().ContainSingle();
-        checkpoint.Revision.Should().Be(1);
-        var state = result.Single(message => message.Role == "user" && message.Content.Contains("checkpoint revision", StringComparison.Ordinal));
-        state.Content.Should().Contain("README.md lines 1-240 were inspected");
-        state.Content.Should().Contain("read README.md lines 1-120 of 500");
-        state.Content.Should().Contain("read README.md lines 121-240 of 500");
-        state.Content.Should().Contain("Do not repeat an exact completed call");
-        result.Should().NotContain(message => message.ToolCallId == "call-1" || message.ToolCallId == "call-2");
-        result.Should().Contain(message => message.ToolCallId == "call-3" && message.Role == "tool");
-
-        checkpoint.PruneCompactedPrefix(messages);
-        messages.Should().HaveCount(4);
-        messages.Should().Contain(message => message.ToolCallId == "call-3");
-
-        var nextRequest = await BuildAdaptive(messages, client, checkpoint, maxRequestTokens: 4_000);
-        client.Requests.Should().ContainSingle("an unchanged history must not be summarized twice");
-        nextRequest.Should().Contain(message => message.Content.Contains("checkpoint revision 1", StringComparison.Ordinal));
+        GetCheckpoint(next).Content.Should().Contain("README.md lines 1-240 were inspected.");
+        next.Should().NotContain(message => message.ToolCallId == "call-1" || message.ToolCallId == "call-2");
+        next.Should().Contain(message => message.ToolCallId == "call-3" && message.Role == "tool");
     }
 
     [Fact]
-    public async Task BuildRequestMessagesAsync_WhenSingleProtectedTurnExceedsTrigger_ShouldCheckpointIt()
+    public async Task Rejected_compaction_keeps_the_previous_findings_and_new_tool_results()
     {
-        var messages = new List<AiChatMessage>
+        // Arrange.
+        var messages = StartConversation();
+        AddReadFileTurn(messages, "first", "README.md", 1, new string('a', 18_000));
+        var checkpoint = new CodebaseConversationCheckpoint();
+        var client = CreateSummaryClient("README.md defines the retry policy.");
+        var accepted = await CompactAsync(messages, client, checkpoint);
+        checkpoint.UpdateHistory(messages, accepted);
+        AddReadFileTurn(messages, "second", "Policy.cs", 1, "const int retries = 42;");
+
+        var largerSummary = new RecordingClient
         {
-            Message("system", "system prompt"),
-            Message("user", "requirement")
+            Summary = "An unnecessarily long replacement.",
+            MaxInputTokens = 1_000,
+            Count = request => new AiRequestTokenCount
+            {
+                TotalTokens = request.Messages.Any(message => message.Role == "tool") ? 950 : 990,
+                IsEstimate = false
+            }
         };
+
+        // Act.
+        var next = await CompactAsync(messages, largerSummary, checkpoint);
+        var following = await CompactAsync(messages, client, checkpoint);
+
+        // Assert.
+        next.Should().Equal(following);
+        GetCheckpoint(following).Content.Should().Contain("README.md defines the retry policy.");
+        following.Last().Content.Should().Contain("retries = 42");
+    }
+
+    [Fact]
+    public async Task Tight_budgets_keep_findings_before_checkpoint_instructions()
+    {
+        // Arrange.
+        var messages = ToolTurn("""{"score":42}""");
+        const string finding = "The score was 42.";
+
+        var client = new RecordingClient
+        {
+            Summary = finding,
+            MaxInputTokens = 1_000,
+            Count = request => new AiRequestTokenCount
+            {
+                TotalTokens = request.Messages.Count switch
+                {
+                    2 => 500,
+                    3 => 950 + request.Messages.Last().Content.Length,
+                    _ => 1_010
+                },
+                IsEstimate = false
+            }
+        };
+
+        // Act.
+        var result = await CompactAsync(messages, client);
+
+        // Assert.
+        result.Take(2).Should().Equal(messages.Take(2));
+        result.Last().Content.Should().Contain(finding);
+    }
+
+    [Fact]
+    public async Task Oversized_single_turns_can_be_summarized()
+    {
+        // Arrange.
+        var messages = StartConversation();
         AddReadFileTurn(messages, "call-1", "README.md", 1, new string('a', 18_000));
-        var client = new CheckpointClient("Findings\n- README.md lines 1-120 inspected.\nCoverage\n- One page.\nUnresolved\n- Continue.");
+        var client = CreateSummaryClient("README.md lines 1-120 inspected.");
 
-        var result = await BuildAdaptive(messages, client, new CodebaseConversationCheckpoint(), maxRequestTokens: 4_000);
+        // Act.
+        var result = await CompactAsync(messages, client);
 
+        // Assert.
         client.Requests.Should().ContainSingle();
-        result.Should().Contain(message => message.Content.Contains("checkpoint revision 1", StringComparison.Ordinal));
+        GetCheckpoint(result).Content.Should().Contain("README.md lines 1-120 inspected.");
         result.Should().NotContain(message => message.ToolCallId == "call-1");
     }
 
     [Fact]
-    public async Task BuildRequestMessagesAsync_WhenCompletedCallWasRepeated_ShouldDeduplicateCoverage()
+    public async Task Unavailable_summaries_fall_back_to_local_evidence()
     {
-        var messages = new List<AiChatMessage>
-        {
-            Message("system", "system prompt"),
-            Message("user", "requirement")
-        };
-        AddReadFileTurn(messages, "call-1", "README.md", 1, new string('a', 9_000));
-        AddReadFileTurn(messages, "call-2", "README.md", 1, new string('a', 9_000));
-        AddReadFileTurn(messages, "call-3", ".gitignore", 1, new string('c', 1_000));
-        var client = new CheckpointClient("Findings\n- README was inspected.\nCoverage\n- Complete.\nUnresolved\n- None.");
-
-        var result = await BuildAdaptive(messages, client, new CodebaseConversationCheckpoint(), maxRequestTokens: 4_000);
-
-        var state = result.Single(message => message.Role == "user" && message.Content.Contains("checkpoint revision", StringComparison.Ordinal));
-        state.Content.Split("read_file {").Should().HaveCount(2);
-        state.Content.Should().Contain("repeated 2 times");
-    }
-
-    [Fact]
-    public async Task BuildRequestMessagesAsync_WhenTextCompactionIsUnsupported_ShouldUseBoundedFallback()
-    {
-        var messages = new List<AiChatMessage>
-        {
-            Message("system", "system prompt"),
-            Message("user", "requirement")
-        };
+        // Arrange.
+        var messages = StartConversation();
         AddReadFileTurn(messages, "call-1", "README.md", 1, new string('a', 9_000));
         AddReadFileTurn(messages, "call-2", "README.md", 121, new string('b', 9_000));
         AddReadFileTurn(messages, "call-3", ".gitignore", 1, new string('c', 1_000));
 
-        var result = await BuildAdaptive(
-            messages, new UnsupportedCheckpointClient(), new CodebaseConversationCheckpoint(), maxRequestTokens: 4_000);
+        var client = CreateSummaryClient(null);
 
-        var state = result.Single(message => message.Role == "user" && message.Content.Contains("checkpoint revision", StringComparison.Ordinal));
+        // Act.
+        var result = await CompactAsync(messages, client);
+
+        // Assert.
+        var state = GetCheckpoint(result);
         state.Content.Should().Contain("Deterministic fallback summary");
         state.Content.Should().Contain("read README.md lines 1-120 of 500");
     }
 
     [Fact]
-    public async Task BuildRequestMessagesAsync_WhenCheckpointIsCreated_ShouldRespectConfiguredTokenLimit()
+    public async Task Summary_requests_fit_the_input_limit()
     {
-        var messages = new List<AiChatMessage>
-        {
-            Message("system", "system prompt"),
-            Message("user", "requirement")
-        };
+        // Arrange.
+        var messages = StartConversation();
         AddReadFileTurn(messages, "call-1", "README.md", 1, new string('a', 18_000));
-        var client = new CheckpointClient("Findings\n- README inspected.\nCoverage\n- One page.\nUnresolved\n- None.");
         const int maxTokens = 3_000;
+        var client = CreateSummaryClient("README inspected.", maxTokens);
 
-        int EstimateRequest(IReadOnlyList<AiChatMessage> request) =>
-            request.Sum(message => message.Role.Length + message.Content.Length);
+        // Act.
+        await CompactAsync(messages, client);
 
-        await BuildAdaptive(messages, client, new CodebaseConversationCheckpoint(), maxTokens, EstimateRequest);
-
-        client.Requests.Should().ContainSingle();
-        EstimateRequest(client.Requests[0].Messages).Should().BeLessThanOrEqualTo(maxTokens);
+        // Assert.
+        var summary = client.Requests.Should().ContainSingle().Which;
+        summary.Tools.Should().BeEmpty();
+        RequestTokenEstimator.EstimateMessages(summary.Messages).Should().BeLessThanOrEqualTo(maxTokens);
     }
 
     [Fact]
-    public async Task BuildRequestMessagesAsync_WhenCheckpointPromptCannotFitTokenLimit_ShouldUseFallbackWithoutModelRequest()
+    public async Task Insufficient_space_for_a_summary_skips_the_model_call()
     {
-        var messages = new List<AiChatMessage>
-        {
-            Message("system", "system prompt"),
-            Message("user", "requirement")
-        };
+        // Arrange.
+        var messages = StartConversation();
         AddReadFileTurn(messages, "call-1", "README.md", 1, new string('a', 18_000));
-        var client = new CheckpointClient("must not be requested");
+        var client = CreateSummaryClient("must not be requested", maxTokens: 1);
 
-        await BuildAdaptive(
-            messages,
-            client,
-            new CodebaseConversationCheckpoint(),
-            maxRequestTokens: 1,
-            tokenEstimator: request => request.Sum(message => message.Role.Length + message.Content.Length));
+        // Act.
+        await CompactAsync(messages, client);
 
+        // Assert.
         client.Requests.Should().BeEmpty();
     }
 
     [Fact]
-    public async Task BuildRequestMessagesAsync_WhenCompactedToolCallFailed_ShouldNotMarkItCompleted()
+    public async Task Failed_tool_calls_are_excluded_from_completed_work()
     {
-        var messages = new List<AiChatMessage>
-        {
-            Message("system", "system prompt"),
-            Message("user", "requirement"),
-            new()
-            {
-                Role = "assistant",
-                Content = string.Empty,
-                ToolCalls =
-                [
-                    new AiToolCall
-                    {
-                        Id = "failed-call",
-                        Name = "read_file",
-                        ArgumentsJson = """{"path":"failed.txt"}"""
-                    }
-                ]
-            },
-            new()
-            {
-                Role = "tool",
-                Name = "read_file",
-                ToolCallId = "failed-call",
-                Content = """{"error":"Transient failure."}"""
-            }
-        };
+        // Arrange.
+        var messages = ToolTurn("""{"error":"Transient failure."}""", "failed.txt").ToList();
         AddReadFileTurn(messages, "call-2", "README.md", 1, new string('a', 18_000));
         AddReadFileTurn(messages, "call-3", ".gitignore", 1, new string('b', 1_000));
-        var result = await BuildAdaptive(
-            messages, new UnsupportedCheckpointClient(), new CodebaseConversationCheckpoint(), maxRequestTokens: 4_000);
+        var client = CreateSummaryClient(null);
 
-        var state = result.Single(message => message.Content.Contains("checkpoint revision", StringComparison.Ordinal));
+        // Act.
+        var result = await CompactAsync(messages, client);
+
+        // Assert.
+        var state = GetCheckpoint(result);
         state.Content.Should().Contain("README.md");
         state.Content.Should().NotContain("failed.txt");
         state.Content.Should().NotContain("ERROR: Transient failure");
     }
 
     [Fact]
-    public void BuildRequestMessages_WhenTokenLimitIsExceeded_ShouldPreserveSystemAndInitialUserMessages()
+    public void System_instructions_and_requirements_survive_truncation()
     {
+        // Arrange.
         var system = Message("system", "system prompt");
         var initialUser = Message("user", "requirement");
+
         var messages = new[]
         {
             system,
@@ -215,307 +217,116 @@ public sealed class CodebaseConversationCompactorTests
             Message("assistant", "newer")
         };
 
+        // Act.
         var result = BuildWithTokenLimit(messages, maxTokens: 1);
 
+        // Assert.
         result.Should().Equal(system, initialUser);
     }
 
     [Fact]
-    public void BuildRequestMessages_WhenToolCallGroupExceedsTokenLimit_ShouldOmitToolCallAndResultsTogether()
+    public void Tool_calls_and_their_results_are_omitted_together()
     {
-        var toolCall = new AiChatMessage
-        {
-            Role = "assistant",
-            Content = string.Empty,
-            ToolCalls =
-            [
-                new AiToolCall
-                {
-                    Id = "call-1",
-                    Name = "read_file",
-                    ArgumentsJson = "{}"
-                }
-            ]
-        };
-        var toolResult = new AiChatMessage
-        {
-            Role = "tool",
-            Content = "large tool result",
-            ToolCallId = "call-1"
-        };
-        var messages = new[]
-        {
-            Message("system", "s"),
-            Message("user", "u"),
-            toolCall,
-            toolResult,
-            Message("assistant", "latest")
-        };
+        // Arrange.
+        var messages = ToolTurn("large tool result").ToList();
+        var latest = Message("assistant", "latest");
+        messages.Add(latest);
+        var limit = RequestTokenEstimator.EstimateMessages([messages[0], messages[1], latest]);
 
-        var result = BuildWithTokenLimit(messages, maxTokens: 8);
+        // Act.
+        var result = BuildWithTokenLimit(messages, limit);
 
-        result.Should().NotContain(toolCall);
-        result.Should().NotContain(toolResult);
-        result.Should().Contain(messages[^1]);
+        // Assert.
+        result.Should().Equal(messages[0], messages[1], latest);
     }
 
     [Fact]
-    public void BuildRequestMessages_WhenNewestRemainingGroupExceedsTokenLimit_ShouldNotKeepOlderGroups()
+    public void Large_tool_results_shrink_without_breaking_call_groups()
     {
-        var oldSmallMessage = Message("assistant", "old");
-        var oversizedNewMessage = Message("assistant", "this-new-message-is-too-large");
-        var messages = new[]
-        {
-            Message("system", "s"),
-            Message("user", "u"),
-            oldSmallMessage,
-            oversizedNewMessage
-        };
+        // Arrange.
+        var messages = ParallelToolCalls(count: 4);
 
-        var result = BuildWithTokenLimit(messages, maxTokens: 10);
+        // Act.
+        var result = CodebaseConversationCompactor.ApplyTokenLimit(messages, 300, 1_000);
 
-        result.Should().NotContain(oversizedNewMessage);
-        result.Should().NotContain(oldSmallMessage);
+        // Assert.
+        var calls = result.Single(message => message.Role == "assistant").ToolCalls!;
+        var results = result.Where(message => message.Role == "tool").ToArray();
+        calls.Should().HaveCount(4);
+        results.Select(message => message.ToolCallId).Should().Equal(calls.Select(call => call.Id));
+        results.Should().OnlyContain(message => message.Content.Length < 2_000 && IsValidJson(message.Content));
     }
 
     [Fact]
-    public void BuildRequestMessages_WhenRecentToolGroupIsLarge_ShouldShrinkResultsAndPreserveProtocolGroup()
+    public void Truncated_unicode_results_remain_valid_json()
     {
-        var toolCalls = Enumerable.Range(1, 4)
-            .Select(index => new AiToolCall
-            {
-                Id = $"call-{index}",
-                Name = "read_file",
-                ArgumentsJson = $$"""{"path":"file-{{index}}.txt"}"""
-            })
-            .ToArray();
-        var messages = new List<AiChatMessage>
-        {
-            Message("system", "s"),
-            Message("user", "u"),
-            new()
-            {
-                Role = "assistant",
-                Content = string.Empty,
-                ToolCalls = toolCalls
-            }
-        };
-
-        messages.AddRange(toolCalls.Select(call => new AiChatMessage
-        {
-            Role = "tool",
-            Content = new string('x', 2_000),
-            ToolCallId = call.Id
-        }));
-
-        var result = CodebaseConversationCompactor.BuildRequestMessages(
-            messages,
-            compactionEnabled: true,
-            recentToolCallTurns: 1,
-            maxCompactedToolResultChars: 1_000,
-            maxCompactedStateChars: 600,
-            maxRequestTokens: 300,
-            tokenEstimator: request => request.Sum(message => message.Content.Length) / 4);
-
-        result.Any(message => message.Role == "assistant" && message.ToolCalls?.Count == 4).Should().BeTrue();
-        result.Where(message => message.Role == "tool").Should().HaveCount(4);
-        result.Where(message => message.Role == "tool").Should().OnlyContain(message => message.Content.Length < 2_000);
-        result.Where(message => message.Role == "tool").Should().OnlyContain(message => IsValidJson(message.Content));
-    }
-
-    [Fact]
-    public void BuildRequestMessages_WithoutTokenLimit_ShouldKeepLatestToolEvidenceIntact()
-    {
-        var largeResult = $$"""{"content":"{{new string('x', 5_000)}}"}""";
-        var messages = new[]
-        {
-            Message("system", "s"),
-            Message("user", "u"),
-            new AiChatMessage
-            {
-                Role = "assistant",
-                Content = string.Empty,
-                ToolCalls =
-                [
-                    new AiToolCall
-                    {
-                        Id = "call-1",
-                        Name = "read_file",
-                        ArgumentsJson = "{}"
-                    }
-                ]
-            },
-            new AiChatMessage
-            {
-                Role = "tool",
-                Content = largeResult,
-                ToolCallId = "call-1"
-            }
-        };
-
-        var result = CodebaseConversationCompactor.BuildRequestMessages(
-            messages,
-            compactionEnabled: true,
-            recentToolCallTurns: 1,
-            maxCompactedToolResultChars: 100,
-            maxCompactedStateChars: 100,
-            maxRequestTokens: null,
-            tokenEstimator: null);
-
-        result.Single(message => message.Role == "tool").Content.Should().Be(largeResult);
-    }
-
-    [Fact]
-    public void BuildRequestMessages_WhenUnicodeResultMustBeShrunk_ShouldTerminateAndReturnTruncationMetadata()
-    {
+        // Arrange.
         var prefix = string.Concat("{\"value\":\"", new string('a', 30));
         var largeResult = string.Concat(prefix, "😀", new string('b', 200), "\"}");
         var messages = ToolTurn(largeResult);
 
-        var result = CodebaseConversationCompactor.BuildRequestMessages(
-            messages,
-            compactionEnabled: false,
-            recentToolCallTurns: 1,
-            maxCompactedToolResultChars: 100,
-            maxCompactedStateChars: 500,
-            maxRequestTokens: 120,
-            tokenEstimator: request => request.Sum(message => message.Content.Length));
+        // Act.
+        var result = CodebaseConversationCompactor.ApplyTokenLimit(messages, 55, 100);
 
+        // Assert.
         var content = result.Single(message => message.Role == "tool").Content;
         using var json = System.Text.Json.JsonDocument.Parse(content);
         json.RootElement.GetProperty("truncated").GetBoolean().Should().BeTrue();
     }
 
     [Fact]
-    public void BuildRequestMessages_WhenOldHistoryCausesOverflow_ShouldDropItBeforeShrinkingNewestEvidence()
+    public void Recent_results_survive_omission_of_older_notes()
     {
-        var newestResult = $$"""{"content":"{{new string('n', 400)}}"}""";
-        var messages = new List<AiChatMessage>
-        {
-            Message("system", "s"),
-            Message("user", "u"),
-            Message("assistant", new string('o', 2_000))
-        };
-        messages.AddRange(ToolTurn(newestResult).Skip(2));
+        // Arrange.
+        var latest = $$"""{"content":"{{new string('n', 400)}}"}""";
+        var messages = ToolTurn(latest).ToList();
+        var older = Message("assistant", new string('o', 2_000));
+        messages.Insert(2, older);
 
-        var result = CodebaseConversationCompactor.BuildRequestMessages(
-            messages,
-            compactionEnabled: false,
-            recentToolCallTurns: 1,
-            maxCompactedToolResultChars: 100,
-            maxCompactedStateChars: 500,
-            maxRequestTokens: 500,
-            tokenEstimator: request => request.Sum(message => message.Content.Length));
+        // Act.
+        var result = BuildWithTokenLimit(messages, maxTokens: 300);
 
-        result.Should().NotContain(message => message.Content.Length == 2_000);
-        result.Single(message => message.Role == "tool").Content.Should().Be(newestResult);
+        // Assert.
+        result.Should().NotContain(older);
+        result.Single(message => message.Role == "tool").Content.Should().Be(latest);
+        RequestTokenEstimator.EstimateMessages(result).Should().BeLessThanOrEqualTo(300);
     }
 
-    [Fact]
-    public void BuildRequestMessages_WhenCheckpointAndRecentTurnExceedTokenLimit_ShouldPreserveBothByShrinkingCheckpoint()
-    {
-        var checkpoint = Message(
-            "user",
-            "Compacted assertion checkpoint revision 1:\n" + new string('c', 1_000));
-        var recent = Message("assistant", "latest evidence");
-        var messages = new[]
-        {
-            Message("system", "s"),
-            Message("user", "u"),
-            checkpoint,
-            recent
-        };
+    private static List<AiChatMessage> StartConversation() =>
+        [Message("system", "system prompt"), Message("user", "requirement")];
 
-        var result = CodebaseConversationCompactor.BuildRequestMessages(
-            messages,
-            compactionEnabled: false,
-            recentToolCallTurns: 1,
-            maxCompactedToolResultChars: 100,
-            maxCompactedStateChars: 500,
-            maxRequestTokens: 120,
-            tokenEstimator: request => request.Sum(message => message.Content.Length));
-
-        result.Should().Contain(recent);
-        var fittedCheckpoint = result.Single(message => message.Content.StartsWith("Compacted assertion checkpoint", StringComparison.Ordinal));
-        fittedCheckpoint.Content.Length.Should().BeLessThan(checkpoint.Content.Length);
-    }
-
-    [Fact]
-    public void BuildRequestMessages_WhenOldStateIsLarge_ShouldBoundCompactedStateAndRecordOmissions()
-    {
-        var messages = new List<AiChatMessage>
-        {
-            Message("system", "s"),
-            Message("user", "u")
-        };
-
-        for (var index = 1; index <= 5; index++)
-        {
-            messages.Add(new AiChatMessage
-            {
-                Role = "assistant",
-                Content = string.Empty,
-                ToolCalls =
-                [
-                    new AiToolCall
-                    {
-                        Id = $"call-{index}",
-                        Name = "read_file",
-                        ArgumentsJson = $$"""{"path":"file-{{index}}.txt"}"""
-                    }
-                ]
-            });
-            messages.Add(new AiChatMessage
-            {
-                Role = "tool",
-                Content = new string('x', 2_000),
-                ToolCallId = $"call-{index}"
-            });
-        }
-
-        var result = CodebaseConversationCompactor.BuildRequestMessages(
-            messages,
-            compactionEnabled: true,
-            recentToolCallTurns: 1,
-            maxCompactedToolResultChars: 500,
-            maxCompactedStateChars: 500,
-            maxRequestTokens: null,
-            tokenEstimator: null);
-
-        var compactedState = result.Single(message => message.Role == "user" && message.Content.Contains("Compacted assertion state", StringComparison.Ordinal));
-        compactedState.Content.Length.Should().BeLessThan(800);
-        compactedState.Content.Should().Contain("omitted_tool_calls");
-    }
+    private static AiChatMessage GetCheckpoint(IReadOnlyList<AiChatMessage> messages) =>
+        messages.Single(message => message.Content.StartsWith("Compacted assertion checkpoint", StringComparison.Ordinal));
 
     private static IReadOnlyList<AiChatMessage> BuildWithTokenLimit(
         IReadOnlyList<AiChatMessage> messages,
         int maxTokens) =>
-        CodebaseConversationCompactor.BuildRequestMessages(
-            messages,
-            compactionEnabled: false,
-            recentToolCallTurns: 2,
-            maxCompactedToolResultChars: 3000,
-            maxCompactedStateChars: 16_000,
-            maxRequestTokens: maxTokens,
-            tokenEstimator: request => request.Sum(message => message.Content.Length));
+        CodebaseConversationCompactor.ApplyTokenLimit(messages, maxTokens, 3000);
 
-    private static Task<IReadOnlyList<AiChatMessage>> BuildAdaptive(
+    private static RecordingClient CreateSummaryClient(string? summary, int maxTokens = 4_000) =>
+        new()
+        {
+            Summary = summary,
+            MaxInputTokens = maxTokens,
+            Respond = _ => throw new NotSupportedException()
+        };
+
+    private static Task<IReadOnlyList<AiChatMessage>> CompactAsync(
         IReadOnlyList<AiChatMessage> messages,
-        IToolCallingClient client,
-        CodebaseConversationCheckpoint checkpoint,
-        int? maxRequestTokens = null,
-        Func<IReadOnlyList<AiChatMessage>, int>? tokenEstimator = null) =>
-        CodebaseConversationCompactor.BuildRequestMessagesAsync(
+        IAiModelClient client,
+        CodebaseConversationCheckpoint? checkpoint = null)
+    {
+        var options = new CodebaseAssertionOptions { RecentToolCallTurns = 1, MaxCompactedStateChars = 4_000 };
+        var budget = new CodebaseContextBudget(client, []);
+
+        return CodebaseConversationCompactor.BuildRequestMessagesAsync(
             messages,
-            client,
-            checkpoint,
-            compactionEnabled: true,
-            recentToolCallTurns: 1,
-            maxCompactedToolResultChars: 3_000,
-            maxCompactedStateChars: 4_000,
-            maxRequestTokens,
-            tokenEstimator,
+            new ModelExchangeClient(client),
+            checkpoint ?? new CodebaseConversationCheckpoint(),
+            options,
+            budget,
             CancellationToken.None);
+    }
 
     private static void AddReadFileTurn(
         ICollection<AiChatMessage> messages,
@@ -538,6 +349,7 @@ public sealed class CodebaseConversationCompactorTests
                 }
             ]
         });
+
         messages.Add(new AiChatMessage
         {
             Role = "tool",
@@ -554,7 +366,7 @@ public sealed class CodebaseConversationCompactorTests
             Content = content
         };
 
-    private static IReadOnlyList<AiChatMessage> ToolTurn(string content) =>
+    private static IReadOnlyList<AiChatMessage> ToolTurn(string content, string path = "file.txt") =>
     [
         Message("system", "s"),
         Message("user", "u"),
@@ -568,7 +380,7 @@ public sealed class CodebaseConversationCompactorTests
                 {
                     Id = "call-1",
                     Name = "read_file",
-                    ArgumentsJson = "{}"
+                    ArgumentsJson = $$"""{"path":"{{path}}"}"""
                 }
             ]
         },
@@ -580,11 +392,46 @@ public sealed class CodebaseConversationCompactorTests
         }
     ];
 
+    private static List<AiChatMessage> ParallelToolCalls(int count)
+    {
+        var toolCalls = Enumerable
+            .Range(1, count)
+            .Select(index => new AiToolCall
+            {
+                Id = $"call-{index}",
+                Name = "read_file",
+                ArgumentsJson = $$"""{"path":"file-{{index}}.txt"}"""
+            })
+            .ToArray();
+
+        var messages = new List<AiChatMessage>
+        {
+            Message("system", "s"),
+            Message("user", "u"),
+            new()
+            {
+                Role = "assistant",
+                Content = string.Empty,
+                ToolCalls = toolCalls
+            }
+        };
+
+        messages.AddRange(toolCalls.Select(call => new AiChatMessage
+        {
+            Role = "tool",
+            Content = new string('x', 2_000),
+            ToolCallId = call.Id
+        }));
+
+        return messages;
+    }
+
     private static bool IsValidJson(string content)
     {
         try
         {
             using var _ = System.Text.Json.JsonDocument.Parse(content);
+
             return true;
         }
         catch (System.Text.Json.JsonException)

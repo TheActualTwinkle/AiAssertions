@@ -18,6 +18,7 @@ internal sealed class RoslynWorkspaceHealth
     {
         if (diagnostic.Kind == WorkspaceDiagnosticKind.Failure)
             Interlocked.Increment(ref _failureCount);
+
         Add(diagnostic.Message);
     }
 

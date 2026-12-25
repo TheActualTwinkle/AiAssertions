@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace AiAssertions.Roslyn;
 
-internal sealed class ResolveSymbolArguments
+internal sealed record ResolveSymbolArguments
 {
     [JsonPropertyName("query")]
     public string? Query { get; init; }

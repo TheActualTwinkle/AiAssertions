@@ -14,7 +14,10 @@ internal sealed class ReadFileTool : JsonTool<ReadFileToolArguments>
 
     public override string ParametersJsonSchema => """{"type":"object","required":["path"],"properties":{"root":{"type":"string"},"path":{"type":"string"},"start_line":{"type":"integer","description":"One-based first line. Defaults to 1."},"line_count":{"type":"integer","description":"Number of lines to read. Defaults to 120 and is limited to 400."}}}""";
 
-    protected override async ValueTask<object> ExecuteAsync(ReadFileToolArguments arguments, ToolExecutionContext context, CancellationToken cancellationToken)
+    protected override async ValueTask<object> ExecuteAsync(
+        ReadFileToolArguments arguments,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(arguments.Path);
 
@@ -29,18 +32,27 @@ internal sealed class ReadFileTool : JsonTool<ReadFileToolArguments>
         var truncatedLines = 0;
         var contentBudgetReached = false;
 
-        await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, useAsync: true);
+        await using var stream = new FileStream(
+            file,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite,
+            4096,
+            useAsync: true);
+
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
 
         while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
             totalLines++;
+
             if (totalLines < start || totalLines >= endExclusive || contentBudgetReached)
                 continue;
 
             var renderedLine = TruncateLine(line, out var lineWasTruncated);
             var entry = $"{totalLines}: {renderedLine}";
             var separatorLength = content.Length == 0 ? 0 : Environment.NewLine.Length;
+
             if (content.Length + separatorLength + entry.Length > MaxContentChars)
             {
                 contentBudgetReached = true;
@@ -52,6 +64,7 @@ internal sealed class ReadFileTool : JsonTool<ReadFileToolArguments>
 
             content.Append(entry);
             returnedLines++;
+
             if (lineWasTruncated)
                 truncatedLines++;
         }
@@ -77,11 +90,13 @@ internal sealed class ReadFileTool : JsonTool<ReadFileToolArguments>
     private static string TruncateLine(string line, out bool truncated)
     {
         truncated = line.Length > MaxLineChars;
+
         if (!truncated)
             return line;
 
         const string marker = "… [line truncated]";
         var prefixLength = MaxLineChars - marker.Length;
+
         if (prefixLength > 0 && char.IsHighSurrogate(line[prefixLength - 1]))
             prefixLength--;
 

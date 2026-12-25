@@ -1,7 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
-using System.Text;
-using AiAssertions.Core.Models;
 using FluentAssertions;
 using Xunit;
 
@@ -9,65 +5,101 @@ namespace AiAssertions.Tests;
 
 public sealed class RequirementSourceTests
 {
-    [Fact]
-    public async Task AgainstRequirementUrl_ShouldDownloadRequirementAndEvaluateIt()
+    [Theory]
+    [InlineData("requirement.md")]
+    [InlineData("requirement.txt")]
+    public async Task Local_requirements_reach_the_model(string fileName)
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var endpoint = (IPEndPoint)listener.LocalEndpoint;
-        var server = ServeRequirementAsync(listener, "Requirement from URL");
-        var client = new RecordingToolCallingClient(VerdictResponse());
+        // Arrange.
+        using var directory = new TemporaryDirectory();
+        var path = directory.File(fileName);
+        await File.WriteAllTextAsync(path, "Requirement from file");
+        var client = new RecordingClient(RecordingClient.Verdict());
+        var agent = AiAssertionAgent.CreateBuilder(client).Build();
 
-        var result = await new CodebaseAssertion(client, new AiAssertDefaults())
-            .AgainstRequirementUrl($"http://127.0.0.1:{endpoint.Port}/requirement.md");
-        await server;
+        // Act.
+        var result = await agent.VerifyAgainstFile(path);
 
-        result.Verdict.Should().Be(CodebaseAssertionVerdict.Passed);
+        // Assert.
+        result.Verdict.Should().Be(AiAssertionVerdict.Passed);
+
+        client.Requests
+            .Single().Messages
+            .Should()
+            .Contain(message => message.Content.Contains("Requirement from file"));
+    }
+
+    [Fact]
+    public async Task Downloaded_requirements_reach_the_model()
+    {
+        // Arrange.
+        await using var server = RequirementServer.Serving("Requirement from URL");
+        var client = new RecordingClient(RecordingClient.Verdict());
+
+        var agent = AiAssertionAgent
+            .CreateBuilder(client)
+            .Build();
+
+        // Act.
+        var result = await agent.VerifyAgainstUrl(server.Url);
+
+        // Assert.
+        result.Verdict.Should().Be(AiAssertionVerdict.Passed);
         client.Requests[0].Messages.Should().Contain(message => message.Content.Contains("Requirement from URL"));
     }
 
     [Fact]
-    public async Task AgainstRequirementUrl_WhenDownloadExceedsAssertionTimeout_ShouldReturnTimeoutResult()
+    public async Task Requirement_downloads_share_the_check_timeout()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var endpoint = (IPEndPoint)listener.LocalEndpoint;
-        var server = ServeStalledRequirementAsync(listener);
-        var client = new RecordingToolCallingClient(VerdictResponse());
+        // Arrange.
+        await using var server = RequirementServer.Stalled();
+        var client = new RecordingClient(RecordingClient.Verdict());
 
-        var result = await new CodebaseAssertion(client, new AiAssertDefaults())
+        var agent = AiAssertionAgent
+            .CreateBuilder(client)
             .WithTimeout(TimeSpan.FromMilliseconds(100))
             .WithExecutionTrace()
-            .AgainstRequirementUrl($"http://127.0.0.1:{endpoint.Port}/requirement.md");
-        await server.WaitAsync(TimeSpan.FromSeconds(5));
+            .Build();
 
-        result.Verdict.Should().Be(CodebaseAssertionVerdict.NotDetermined);
+        // Act.
+        var result = await agent.VerifyAgainstUrl(server.Url);
+
+        // Assert.
+        result.Verdict.Should().Be(AiAssertionVerdict.NotDetermined);
         result.Confidence.Should().Be(0);
-        result.Comment.Should().Contain("Timed out after");
+        result.Reason.Should().Contain("Timed out after");
         result.ExecutionTrace.Should().NotBeNull();
-        result.ExecutionTrace!.Entries.Should().ContainSingle()
-            .Which.Should().BeOfType<CodebaseAssertionFinalVerdictTraceEntry>();
+
+        result.ExecutionTrace!.Entries
+            .Should()
+            .ContainSingle()
+            .Which
+            .Should()
+            .BeOfType<AiAssertionFinalVerdictTraceEntry>();
+
         client.Requests.Should().BeEmpty();
     }
 
     [Fact]
-    public async Task AgainstRequirementUrl_WhenCallerCancelsDownload_ShouldPropagateCancellation()
+    public async Task Cancelling_a_download_stops_the_check()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var endpoint = (IPEndPoint)listener.LocalEndpoint;
-        var server = ServeStalledRequirementAsync(listener);
-        var client = new RecordingToolCallingClient(VerdictResponse());
+        // Arrange.
+        await using var server = RequirementServer.Stalled();
+        var client = new RecordingClient(RecordingClient.Verdict());
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
 
-        var act = () => new CodebaseAssertion(client, new AiAssertDefaults())
+        var agent = AiAssertionAgent
+            .CreateBuilder(client)
             .WithTimeout(TimeSpan.FromSeconds(5))
-            .AgainstRequirementUrl(
-                $"http://127.0.0.1:{endpoint.Port}/requirement.md",
-                cancellation.Token);
+            .Build();
 
+        // Act.
+        var act = () => agent.VerifyAgainstUrl(
+            server.Url,
+            cancellation.Token);
+
+        // Assert.
         await act.Should().ThrowAsync<OperationCanceledException>();
-        await server.WaitAsync(TimeSpan.FromSeconds(5));
         client.Requests.Should().BeEmpty();
     }
 
@@ -75,59 +107,16 @@ public sealed class RequirementSourceTests
     [InlineData("requirement.md")]
     [InlineData("file:///tmp/requirement.md")]
     [InlineData("ftp://example.com/requirement.txt")]
-    public async Task AgainstRequirementUrl_WhenUrlIsNotAbsoluteHttp_ShouldRejectIt(string url)
+    public async Task Remote_requirements_require_absolute_http_or_https_urls(string url)
     {
-        var client = new RecordingToolCallingClient(VerdictResponse());
-        var action = () => new CodebaseAssertion(client, new AiAssertDefaults()).AgainstRequirementUrl(url);
+        // Arrange.
+        var client = new RecordingClient(RecordingClient.Verdict());
+        var agent = AiAssertionAgent.CreateBuilder(client).Build();
 
+        // Act.
+        var action = () => agent.VerifyAgainstUrl(url);
+
+        // Assert.
         await action.Should().ThrowAsync<ArgumentException>().WithParameterName("url");
     }
-
-    private static async Task ServeRequirementAsync(TcpListener listener, string requirement)
-    {
-        using var connection = await listener.AcceptTcpClientAsync();
-        await using var stream = connection.GetStream();
-        using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-
-        while (await reader.ReadLineAsync() is { Length: > 0 })
-        {
-        }
-
-        var body = Encoding.UTF8.GetBytes(requirement);
-        var headers = Encoding.ASCII.GetBytes(
-            $"HTTP/1.1 200 OK\r\nContent-Type: text/markdown; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
-        await stream.WriteAsync(headers);
-        await stream.WriteAsync(body);
-    }
-
-    private static async Task ServeStalledRequirementAsync(TcpListener listener)
-    {
-        using var connection = await listener.AcceptTcpClientAsync();
-        await using var stream = connection.GetStream();
-        using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-
-        while (await reader.ReadLineAsync() is { Length: > 0 })
-        {
-        }
-
-        var headers = Encoding.ASCII.GetBytes(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\nConnection: close\r\n\r\n");
-        await stream.WriteAsync(headers);
-        await stream.FlushAsync();
-
-        var buffer = new byte[1];
-        try
-        {
-            await stream.ReadExactlyAsync(buffer);
-        }
-        catch (EndOfStreamException)
-        {
-        }
-    }
-
-    private static AiToolResponse VerdictResponse() => new()
-    {
-        Content = """{"passed":true,"confidence":1,"is_conclusive":true,"reason":"ok","evidence":[],"missing_evidence":[]}""",
-        ToolCalls = []
-    };
 }

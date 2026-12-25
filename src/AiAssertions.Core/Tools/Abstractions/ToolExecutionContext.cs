@@ -9,7 +9,10 @@ namespace AiAssertions.Core.Tools.Abstractions;
 public sealed class ToolExecutionContext : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _toolResults = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Lazy<Task<object>>> _states = new(StringComparer.Ordinal);
+    private readonly Dictionary<(Type Type, string Key), Task<object>> _states = [];
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Lock _gate = new();
+    private Task? _disposal;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ToolExecutionContext"/> class.
@@ -40,8 +43,8 @@ public sealed class ToolExecutionContext : IAsyncDisposable
     /// </summary>
     /// <typeparam name="T">The reference type of the shared state.</typeparam>
     /// <param name="key">A key unique within the state type.</param>
-    /// <param name="factory">Creates the state when it is first requested.</param>
-    /// <param name="cancellationToken">A token used to cancel state creation.</param>
+    /// <param name="factory">Creates shared state using the lifetime token of this context.</param>
+    /// <param name="cancellationToken">Cancels only this caller's wait.</param>
     /// <returns>The shared state instance.</returns>
     public async ValueTask<T> GetOrAddStateAsync<T>(
         string key,
@@ -52,37 +55,82 @@ public sealed class ToolExecutionContext : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentNullException.ThrowIfNull(factory);
 
-        var cacheKey = $"{typeof(T).AssemblyQualifiedName}:{key}";
-        var candidate = new Lazy<Task<object>>(
-            async () => await factory(cancellationToken).ConfigureAwait(false),
-            LazyThreadSafetyMode.ExecutionAndPublication);
-        var cached = _states.GetOrAdd(cacheKey, candidate);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var cacheKey = (typeof(T), key);
+        Task<object> state;
+
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposal is not null, this);
+
+            if (!_states.TryGetValue(cacheKey, out state!))
+            {
+                state = CreateStateAsync(cacheKey, factory);
+                _states.Add(cacheKey, state);
+            }
+        }
+
+        return (T)await state.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<object> CreateStateAsync<T>(
+        (Type Type, string Key) key,
+        Func<CancellationToken, ValueTask<T>> factory)
+        where T : class
+    {
+        // Publish the shared task before invoking user code outside the lock.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
         try
         {
-            return (T)await cached.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return await factory(_lifetime.Token).ConfigureAwait(false);
         }
         catch
         {
-            _states.TryRemove(new KeyValuePair<string, Lazy<Task<object>>>(cacheKey, cached));
+            lock (_gate)
+                _states.Remove(key);
+
             throw;
         }
     }
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        var states = _states.Values
-            .Where(state => state.IsValueCreated && state.Value.IsCompletedSuccessfully)
-            .Select(state => state.Value.Result)
-            .Distinct(ReferenceEqualityComparer.Instance)
-            .ToArray();
+        lock (_gate)
+            return new ValueTask(_disposal ??= DisposeStatesAsync(_states.Values.ToArray()));
+    }
 
-        foreach (var state in states)
-            if (state is IAsyncDisposable asyncDisposable)
-                await asyncDisposable.DisposeAsync().ConfigureAwait(false);
-            else if (state is IDisposable disposable)
-                disposable.Dispose();
+    private async Task DisposeStatesAsync(Task<object>[] states)
+    {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+        using var lifetime = _lifetime;
+
+        var cancellation = lifetime.CancelAsync();
+        var disposed = new ConcurrentDictionary<object, byte>(ReferenceEqualityComparer.Instance);
+        var cleanup = states.Select(state => DisposeStateAsync(state, disposed));
+
+        await Task.WhenAll(cleanup.Append(cancellation)).ConfigureAwait(false);
+    }
+
+    private static async Task DisposeStateAsync(
+        Task<object> creation,
+        ConcurrentDictionary<object, byte> disposed)
+    {
+        // Creation failures already belong to the tool that requested the state.
+        await ((Task)creation).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+        if (!creation.IsCompletedSuccessfully || !disposed.TryAdd(creation.Result, 0))
+            return;
+
+        var state = creation.Result;
+
+        if (state is IAsyncDisposable asyncDisposable)
+            await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+        else if (state is IDisposable disposable)
+            disposable.Dispose();
     }
 
     internal async Task<ToolExecutionCacheResult> GetOrAddToolResultAsync(

@@ -29,19 +29,23 @@ internal sealed class FindCallersTool : RoslynJsonTool<SymbolNavigationArguments
         ArgumentException.ThrowIfNullOrWhiteSpace(arguments.SymbolId);
         var (offset, max) = RoslynSymbolService.ValidatePage(arguments.Offset, arguments.MaxResults);
         var state = await GetWorkspaceAsync(context, cancellationToken).ConfigureAwait(false);
+
         var symbol = await RoslynSymbolService
             .ResolveSymbolIdAsync(state.Solution, arguments.SymbolId, cancellationToken)
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 $"Symbol ID '{arguments.SymbolId}' was not found. Call resolve_symbol again for the loaded solution.");
+
         var scope = RoslynSymbolService.CreateNavigationScope(
             state,
             symbol,
             arguments.ProjectPath,
             arguments.TargetFramework);
+
         var foundCallers = await SymbolFinder
             .FindCallersAsync(symbol, state.Solution, scope.Documents, cancellationToken)
             .ConfigureAwait(false);
+
         var callers = foundCallers
             .Where(caller => caller.Locations.Any(location =>
                 RoslynSymbolService.IsPathInsideRoot(context.CodebaseRoot, location.SourceTree?.FilePath)))
@@ -50,29 +54,34 @@ internal sealed class FindCallersTool : RoslynJsonTool<SymbolNavigationArguments
                 StringComparer.Ordinal)
             .OrderBy(group => group.First().CallingSymbol.ToDisplayString(), StringComparer.Ordinal)
             .ToArray();
+
         var page = callers.Skip(offset).Take(max + 1).ToArray();
         var hasMore = page.Length > max;
-        var results = page.Take(max).Select(callerGroup => new
-        {
-            caller = RoslynSymbolService.CreateSymbolResult(
-                callerGroup.First().CallingSymbol,
-                state.Solution,
-                context.CodebaseRoot),
-            is_direct = callerGroup.Any(caller => caller.IsDirect),
-            call_sites = callerGroup
-                .SelectMany(caller => caller.Locations)
-                .Where(location => location.IsInSource && location.SourceTree?.FilePath is not null)
-                .GroupBy(
-                    location => $"{location.SourceTree!.FilePath}:{location.SourceSpan.Start}:{location.SourceSpan.Length}",
-                    StringComparer.Ordinal)
-                .Select(group => group.First())
-                .Select(location => RoslynSymbolService.CreateLocationResult(
-                    location,
+
+        var results = page
+            .Take(max)
+            .Select(callerGroup => new
+            {
+                caller = RoslynSymbolService.CreateSymbolResult(
+                    callerGroup.First().CallingSymbol,
                     state.Solution,
-                    context.CodebaseRoot))
-                .Where(location => location is not null)
-                .ToArray()
-        }).ToArray();
+                    context.CodebaseRoot),
+                is_direct = callerGroup.Any(caller => caller.IsDirect),
+                call_sites = callerGroup
+                    .SelectMany(caller => caller.Locations)
+                    .Where(location => location.IsInSource && location.SourceTree?.FilePath is not null)
+                    .GroupBy(
+                        location => $"{location.SourceTree!.FilePath}:{location.SourceSpan.Start}:{location.SourceSpan.Length}",
+                        StringComparer.Ordinal)
+                    .Select(group => group.First())
+                    .Select(location => RoslynSymbolService.CreateLocationResult(
+                        location,
+                        state.Solution,
+                        context.CodebaseRoot))
+                    .Where(location => location is not null)
+                    .ToArray()
+            })
+            .ToArray();
 
         return new
         {
@@ -87,5 +96,4 @@ internal sealed class FindCallersTool : RoslynJsonTool<SymbolNavigationArguments
             workspace = RoslynSymbolService.CreateWorkspaceMetadata(state)
         };
     }
-
 }
