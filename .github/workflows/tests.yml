@@ -1,0 +1,40 @@
+name: tests
+
+on:
+  pull_request:
+    branches:
+      - main
+      - release/**
+      - feature/**
+  push:
+    branches:
+      - main
+      - release/**
+      - feature/**
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore AiAssertions.slnx
+
+      - name: Build
+        run: dotnet build AiAssertions.slnx -c Release --no-restore
+
+      - name: Run tests
+        run: |
+          dotnet test tests/AiAssertions.Tests/AiAssertions.Tests.csproj \
+            --no-build \
+            --configuration Release \
+            --logger "trx;LogFileName=aiassertions-tests.trx" \
+            --results-directory TestResults
