@@ -6,6 +6,8 @@ internal sealed record CodebaseAssertionOptions
 
     public string? WorkingDirectory { get; init; }
 
+    public string? CodebaseRoot { get; init; }
+
     public int MaxIterations { get; init; } = 300;
 
     public int MaxToolCallsPerIteration { get; init; } = 4;

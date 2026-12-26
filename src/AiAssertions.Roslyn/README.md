@@ -60,10 +60,11 @@ By default, Roslyn looks for a solution or project under the codebase root. If y
 ```csharp
 var agent = AiAssertionAgent
     .CreateBuilder(client)
+    .WithCodebaseRoot("src")
     .WithRoslynTools(options =>
     {
-        options.WorkspacePath = "src/MyProduct.slnx";
-        options.ProjectPath = "src/MyProduct/MyProduct.csproj";
+        options.WorkspacePath = "MyProduct.slnx";
+        options.ProjectPath = "MyProduct/MyProduct.csproj";
         options.TargetFramework = "net10.0";
     })
     .Build();
@@ -78,7 +79,7 @@ var agent = AiAssertionAgent
 
 Both paths are relative to the codebase root. You can also use absolute paths inside that root.
 
-Use `ProjectPath` to distinguish projects with the same name, such as `src/Shared.csproj` and `ref/Shared.csproj`. Roslyn searches the selected or declaring project and the loaded C# projects that depend on it, directly or indirectly.
+Use `ProjectPath` to distinguish projects with the same name, such as `App/Shared.csproj` and `Contracts/Shared.csproj`. Roslyn searches the selected or declaring project and the loaded C# projects that depend on it, directly or indirectly.
 
 Roslyn loads the workspace on the first navigation call and reuses it for the rest of the assertion.
 
@@ -125,9 +126,20 @@ foreach (var call in result.ExecutionTrace!.Entries.OfType<AiAssertionToolExecut
 }
 ```
 
-Check `workspace.loaded_from` and `workspace.diagnostics` first. If Roslyn loaded the wrong solution or project, [configure the workspace](#configuring-roslyn) explicitly.
+Check `workspace.loaded_from` first. If Roslyn loaded the wrong solution or project, [configure the workspace](#configuring-roslyn) explicitly.
+
+| `workspace.status` | What happened                                                       |
+|--------------------|---------------------------------------------------------------------|
+| `healthy`          | Roslyn loaded the workspace without failures or exclusions.         |
+| `scope_restricted` | Roslyn excluded projects or source files outside the codebase root. |
+| `degraded`         | Roslyn reported a failure while loading the workspace.              |
+
+Exclusions don't increase `workspace.failure_count`. If both a failure and an exclusion occur, the status is `degraded` and `workspace.diagnostics` reports both.
+
+For example, suppose you limit the agent to `App`, which references `Shared` outside the root. The agent can still verify how `App` calls a service.
+If it needs the implementation in `Shared` to decide, the agent is instructed to return an inconclusive verdict. Check `result.MissingEvidence` when you get `NotDetermined`.
 
 > [!IMPORTANT]
-> If `workspace.status` is `"degraded"` or `results_complete` is `false`, an empty result doesn't prove that a symbol has no usages. Check the diagnostics before relying on the result.
+> When `results_complete` is `false`, an empty result doesn't prove that a symbol has no usages. If `resolve_symbol` finds no match, it reports `scope_restricted` or `workspace_degraded` depending on the workspace status.
 
 Results can also span multiple pages. When `has_more` is `true`, the agent needs to read the next page before drawing conclusions about all matches.

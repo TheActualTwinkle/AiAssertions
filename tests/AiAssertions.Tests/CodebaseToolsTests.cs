@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using AiAssertions.Core.Tools.Abstractions;
 using AiAssertions.Core.Tools.Codebase;
@@ -273,6 +274,118 @@ public sealed class CodebaseToolsTests
         all.Should().Contain(ignored);
     }
 
+    [Theory]
+    [InlineData("list_projects")]
+    [InlineData("find_files_by_name")]
+    [InlineData("search_files")]
+    [InlineData("read_file")]
+    [InlineData("search_text")]
+    public async Task Built_in_tools_can_only_narrow_the_selected_root(string name)
+    {
+        // Arrange.
+        using var directory = new TemporaryDirectory();
+        var root = Directory.CreateDirectory(directory.File("src"));
+        Directory.CreateDirectory(directory.File("src/App"));
+        await File.WriteAllTextAsync(directory.File("src/App/Inside.csproj"), "needle");
+        await File.WriteAllTextAsync(directory.File("Outside.csproj"), "needle");
+        await using var context = new ToolExecutionContext(directory.Path, root.FullName);
+        var tool = DefaultCodebaseTools.Create().Single(candidate => candidate.Name == name);
+        var arguments = new
+        {
+            name = ".csproj",
+            path = name == "read_file" ? "Inside.csproj" : ".",
+            query = "needle",
+            root = "App",
+            include_ignored = true
+        };
+
+        // Act.
+        var inside = await tool.RunAsync(context, arguments);
+        var widen = () => tool.RunAsync(context, arguments with { root = directory.Path });
+
+        // Assert.
+        inside.ToString().Should().Contain("Inside.csproj").And.NotContain("Outside.csproj");
+        await widen.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task File_paths_cannot_reach_a_sibling_with_a_similar_name(bool absolute)
+    {
+        // Arrange.
+        using var directory = new TemporaryDirectory();
+        var root = Directory.CreateDirectory(directory.File("src"));
+        Directory.CreateDirectory(directory.File("src-extra"));
+        var sibling = directory.File("src-extra/Other.cs");
+        await File.WriteAllTextAsync(sibling, "outside");
+        await using var context = new ToolExecutionContext(directory.Path, root.FullName);
+        var path = absolute ? sibling : "../src-extra/Other.cs";
+
+        // Act.
+        var read = () => new ReadFileTool().RunAsync(context, new { path });
+        var search = () => new SearchTextTool().RunAsync(context, new { path, query = "outside" });
+
+        // Assert.
+        await read.Should().ThrowAsync<InvalidOperationException>();
+        await search.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task A_nested_root_honors_the_repository_ignore_rules_without_listing_siblings()
+    {
+        // Arrange.
+        using var directory = new TemporaryDirectory();
+        await InitializeRepositoryAsync(directory.Path);
+        var root = Directory.CreateDirectory(directory.File("src")).FullName;
+        await File.WriteAllTextAsync(directory.File(".gitignore"), "/src/private.txt");
+        await File.WriteAllTextAsync(directory.File("src/public.txt"), "needle");
+        await File.WriteAllTextAsync(directory.File("src/private.txt"), "needle");
+        await File.WriteAllTextAsync(directory.File("outside.txt"), "needle");
+        await using var context = new ToolExecutionContext(directory.Path, root);
+
+        // Act.
+        var visible = await SearchAsync(context, "files");
+        var all = await SearchAsync(context, "files", includeIgnored: true);
+
+        // Assert.
+        visible.Should().Equal("public.txt");
+        all.Should().BeEquivalentTo("private.txt", "public.txt");
+    }
+
+    [Theory]
+    [InlineData(false, "rg")]
+    [InlineData(false, "unavailable-ripgrep")]
+    [InlineData(true, "rg")]
+    [InlineData(true, "unavailable-ripgrep")]
+    public async Task Searches_exclude_external_links_even_when_ignored_files_are_requested(bool git, string executable)
+    {
+        // Arrange.
+        if (OperatingSystem.IsWindows())
+            return;
+
+        using var directory = new TemporaryDirectory();
+        var root = Directory.CreateDirectory(directory.File("src")).FullName;
+
+        if (git)
+            await InitializeRepositoryAsync(root);
+
+        await File.WriteAllTextAsync(directory.File("src/.gitignore"), "*.txt");
+        await File.WriteAllTextAsync(directory.File("src/inside.txt"), "needle");
+        await File.WriteAllTextAsync(directory.File("outside.txt"), "needle");
+        File.CreateSymbolicLink(directory.File("src/link.txt"), directory.File("outside.txt"));
+        await using var context = new ToolExecutionContext(directory.Path, root);
+        var search = new SearchTextTool(executable);
+
+        // Act.
+        var files = await new SearchFilesTool().RunAsync(context, new { extension = ".txt", include_ignored = true });
+        var matches = await search.RunAsync(context, new { query = "needle", include_ignored = true });
+
+        // Assert.
+        FileNames(files).Should().Equal("inside.txt");
+        FileNames(matches).Should().Equal("inside.txt");
+    }
+
     [Fact]
     public async Task Symbolic_links_cannot_escape_the_project_root()
     {
@@ -388,6 +501,18 @@ public sealed class CodebaseToolsTests
             .GetInt32()
             .Should()
             .Be(result.RootElement.GetProperty("end_line").GetInt32() + 1);
+    }
+
+    private static async Task InitializeRepositoryAsync(string root)
+    {
+        using var init = Process.Start(new ProcessStartInfo("git")
+        {
+            ArgumentList = { "init", "--quiet", root },
+            UseShellExecute = false
+        })!;
+
+        await init.WaitForExitAsync();
+        init.ExitCode.Should().Be(0);
     }
 
     private static void AssertPage(JsonElement page, int offset, int nextOffset)

@@ -6,24 +6,25 @@ namespace AiAssertions.Core.Tools.Codebase;
 internal sealed class CodebaseFileIndex
 {
     private readonly string _root;
+    private readonly string? _discoveredRoot;
+    private readonly string _gitExecutable;
     private readonly Lock _syncRoot = new();
     private Task<IReadOnlyList<string>>? _files;
     private Task<IReadOnlyList<string>>? _filesIncludingIgnored;
 
-    internal CodebaseFileIndex(string root) =>
+    internal CodebaseFileIndex(string root, string? discoveredRoot = null, string gitExecutable = "git")
+    {
         _root = Path.GetFullPath(root);
+        _discoveredRoot = discoveredRoot;
+        _gitExecutable = gitExecutable;
+    }
 
     internal async Task<IReadOnlyList<string>> GetFilesAsync(
         string requestedRoot,
         CancellationToken cancellationToken,
         bool includeIgnored = false)
     {
-        var root = Path.GetFullPath(requestedRoot);
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-        if (!root.Equals(_root, comparison) &&
-            !root.StartsWith(_root + Path.DirectorySeparatorChar, comparison))
-            throw new InvalidOperationException("The requested root is outside the codebase index root.");
+        var root = PathSafety.ResolveInsideRoot(_root, requestedRoot);
 
         Task<IReadOnlyList<string>> files;
 
@@ -36,11 +37,11 @@ internal sealed class CodebaseFileIndex
         {
             var indexedFiles = await files.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-            if (root.Equals(_root, comparison))
+            if (GetPathComparer().Equals(root, _root))
                 return indexedFiles;
 
             return indexedFiles
-                .Where(path => path.StartsWith(root + Path.DirectorySeparatorChar, comparison))
+                .Where(path => PathSafety.IsInsideRoot(root, path))
                 .ToArray();
         }
         catch
@@ -71,7 +72,7 @@ internal sealed class CodebaseFileIndex
         if (gitFiles is not null)
             return gitFiles;
 
-        var gitIgnore = includeIgnored ? null : GitIgnoreMatcher.Load(_root);
+        var gitIgnore = includeIgnored ? null : GitIgnoreMatcher.Load(_root, _discoveredRoot);
         var files = new List<string>();
 
         var options = new EnumerationOptions
@@ -88,7 +89,7 @@ internal sealed class CodebaseFileIndex
 
             var relativePath = Path.GetRelativePath(_root, path);
 
-            if (!PathSafety.IsIgnoredPath(relativePath) && gitIgnore?.IsIgnored(relativePath) != true)
+            if (!PathSafety.IsIgnoredPath(relativePath) && gitIgnore?.IsIgnored(path) != true)
                 files.Add(Path.GetFullPath(path));
         }
 
@@ -101,9 +102,7 @@ internal sealed class CodebaseFileIndex
         bool includeIgnored,
         CancellationToken cancellationToken)
     {
-        if (!Directory.Exists(Path.Combine(_root, ".git")) && !File.Exists(Path.Combine(_root, ".git")))
-            return null;
-
+        // Let git -C apply repository ignore rules even when the root is a subdirectory.
         var trackedFiles = await TryRunGitLsFilesAsync(
             ["--cached", "--recurse-submodules", "-z"],
             cancellationToken)
@@ -123,9 +122,10 @@ internal sealed class CodebaseFileIndex
         return trackedFiles
             .Concat(untrackedFiles)
             .Distinct(GetPathComparer())
-            .Select(path => Path.GetFullPath(Path.Combine(_root, path)))
+            .Where(path => !PathSafety.IsIgnoredPath(path))
+            .Select(path => Path.GetFullPath(path, _root))
+            .Where(path => PathSafety.IsInsideRoot(_root, path))
             .Where(File.Exists)
-            .Where(path => !PathSafety.IsIgnoredPath(Path.GetRelativePath(_root, path)))
             .Order(GetPathComparer())
             .ToArray();
     }
@@ -138,7 +138,7 @@ internal sealed class CodebaseFileIndex
 
         process.StartInfo = new ProcessStartInfo
         {
-            FileName = "git",
+            FileName = _gitExecutable,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

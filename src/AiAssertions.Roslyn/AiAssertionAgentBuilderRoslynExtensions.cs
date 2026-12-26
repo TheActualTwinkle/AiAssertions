@@ -18,7 +18,10 @@ public static class AiAssertionAgentBuilderRoslynExtensions
         4. For paginated navigation results, follow next_offset while has_more is true before making an exhaustive or "only" claim.
         5. Read only the returned source locations needed to provide concrete line evidence.
 
-        Treat results_complete=false or workspace.status=degraded as incomplete evidence: refine project_path/target_framework or inspect the reported diagnostics before making an exhaustive claim. Semantic navigation proves symbol identity and relationships, but source inspection is still required for execution ordering, transactions, resource lifetime, and other control/data-flow claims. In find_callers results, distinguish is_direct=true from indirect dispatch. find_implementations supports interfaces, interface members, and overridable members; it is not a general AST query for arbitrary subclasses.
+        When results_complete=false, an empty result cannot establish absence across the whole codebase. For a degraded workspace, check diagnostics and refine project_path or target_framework where helpful.
+        scope_restricted means projects or files outside the codebase root were excluded. Stay inside the root and never retry a denied path. If local evidence settles the requirement, return a conclusive verdict. If you need excluded code to decide, return is_conclusive=false and passed=false. Explain why in reason and list the required evidence in missing_evidence, including its expected location when known.
+
+        Semantic navigation proves symbol identity and relationships, but source inspection is still required for execution ordering, transactions, resource lifetime, and other control/data-flow claims. In find_callers results, distinguish is_direct=true from indirect dispatch. find_implementations supports interfaces, interface members, and overridable members; it is not a general AST query for arbitrary subclasses.
         """;
 
     /// <param name="assertion">The assertion builder to extend.</param>

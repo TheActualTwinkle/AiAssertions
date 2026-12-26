@@ -82,7 +82,7 @@ internal sealed class FindImplementationsTool : RoslynJsonTool<SymbolNavigationA
             offset,
             has_more = hasMore,
             next_offset = hasMore ? offset + results.Length : (int?)null,
-            results_complete = !state.IsDegraded,
+            results_complete = state.Health.ResultsComplete,
             scope = RoslynSymbolService.CreateScopeMetadata(scope, context.CodebaseRoot),
             workspace = RoslynSymbolService.CreateWorkspaceMetadata(state)
         };

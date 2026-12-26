@@ -2,7 +2,7 @@ using System.Text.RegularExpressions;
 
 namespace AiAssertions.Core.Tools.Codebase;
 
-internal sealed record GitIgnoreRule(bool Negated, Regex Regex)
+internal sealed record GitIgnoreRule(bool Negated, bool DirectoryOnly, Regex Regex)
 {
     internal static GitIgnoreRule Create(string baseDirectory, string pattern)
     {
@@ -30,7 +30,6 @@ internal sealed record GitIgnoreRule(bool Negated, Regex Regex)
             "^" + escapedBase :
             "^" + escapedBase + "(?:.*/)?";
 
-        var suffix = directoryOnly ? "/.*$" : "(?:/.*)?$";
         var options = RegexOptions.CultureInvariant;
 
         if (OperatingSystem.IsWindows())
@@ -38,7 +37,8 @@ internal sealed record GitIgnoreRule(bool Negated, Regex Regex)
 
         return new GitIgnoreRule(
             negated,
-            new Regex(prefix + ConvertPattern(pattern) + suffix, options, TimeSpan.FromMilliseconds(100)));
+            directoryOnly,
+            new Regex(prefix + ConvertPattern(pattern) + "$", options, TimeSpan.FromMilliseconds(100)));
     }
 
     private static string ConvertPattern(string pattern)

@@ -47,7 +47,8 @@ internal sealed class ResolveSymbolTool : RoslynJsonTool<ResolveSymbolArguments>
 
         var status = symbols.Count switch
         {
-            0 when state.IsDegraded => "workspace_degraded",
+            0 when state.Health.FailureCount > 0 => "workspace_degraded",
+            0 when state.Health.IsScopeRestricted => "scope_restricted",
             0 => "not_found",
             1 => "resolved",
             _ => "ambiguous"
@@ -61,6 +62,8 @@ internal sealed class ResolveSymbolTool : RoslynJsonTool<ResolveSymbolArguments>
                 "Call resolve_symbol again with a more qualified query and/or kind/project_path/target_framework until exactly one match remains. Do not guess or modify a symbol_id.",
             "workspace_degraded" =>
                 "The workspace is degraded, so absence is not conclusive. Refine project_path/target_framework or inspect workspace diagnostics before retrying.",
+            "scope_restricted" =>
+                "Only search inside the codebase root. If excluded code is required, return is_conclusive=false and describe the missing evidence in missing_evidence.",
             _ =>
                 "Use text search to find the exact declaration name or project, then call resolve_symbol again."
         };
@@ -72,7 +75,7 @@ internal sealed class ResolveSymbolTool : RoslynJsonTool<ResolveSymbolArguments>
             matches,
             total_matches = symbols.Count,
             returned_count = matches.Length,
-            results_complete = !state.IsDegraded,
+            results_complete = state.Health.ResultsComplete,
             next_action = nextAction,
             workspace = RoslynSymbolService.CreateWorkspaceMetadata(state)
         };

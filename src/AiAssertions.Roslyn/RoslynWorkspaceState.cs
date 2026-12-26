@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.Build.Locator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
@@ -39,13 +40,7 @@ internal sealed class RoslynWorkspaceState : IDisposable
 
     internal string? DefaultTargetFramework { get; }
 
-    private RoslynWorkspaceHealth Health { get; }
-
-    internal IReadOnlyList<string> Diagnostics => Health.Diagnostics;
-
-    internal int FailureCount => Health.FailureCount;
-
-    internal bool IsDegraded => FailureCount > 0;
+    internal RoslynWorkspaceHealth Health { get; }
 
     internal static ValueTask<RoslynWorkspaceState> GetAsync(
         AiAssertions.Core.Tools.Abstractions.ToolExecutionContext context,
@@ -96,6 +91,7 @@ internal sealed class RoslynWorkspaceState : IDisposable
                     .ConfigureAwait(false))
                     .Solution;
 
+            solution = RestrictNavigationScope(solution, codebaseRoot, health);
             solution = RemoveUnresolvedAnalyzerReferences(solution, health);
 
             ValidateDefaultProjectScope(
@@ -119,6 +115,29 @@ internal sealed class RoslynWorkspaceState : IDisposable
             workspace.Dispose();
             throw;
         }
+    }
+
+    private static Solution RestrictNavigationScope(Solution solution, string root, RoslynWorkspaceHealth health)
+    {
+        var original = solution;
+
+        foreach (var project in original.Projects)
+            if (!RoslynSymbolService.IsPathInsideRoot(root, project.FilePath))
+                solution = solution.RemoveProject(project.Id);
+
+        var excluded = solution.Projects
+            .SelectMany(project => project.Documents)
+            .Where(document => !RoslynSymbolService.IsPathInsideRoot(root, document.FilePath))
+            .Select(document => document.Id)
+            .ToImmutableArray();
+
+        if (excluded.Length > 0)
+            solution = solution.RemoveDocuments(excluded);
+
+        if (solution != original)
+            health.RestrictScope();
+
+        return solution;
     }
 
     private static Solution RemoveUnresolvedAnalyzerReferences(
@@ -159,6 +178,7 @@ internal sealed class RoslynWorkspaceState : IDisposable
         var topLevelSolutions = Directory
             .EnumerateFiles(root, "*", SearchOption.TopDirectoryOnly)
             .Where(IsSolution)
+            .Where(path => RoslynSymbolService.IsPathInsideRoot(root, path))
             .OrderBy(path => Path.GetExtension(path).Equals(".slnx", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
             .ThenBy(path => path, StringComparer.Ordinal)
             .ToArray();
@@ -167,6 +187,7 @@ internal sealed class RoslynWorkspaceState : IDisposable
             return topLevelSolutions[0];
 
         var candidates = EnumerateProjectFiles(root)
+            .Where(path => RoslynSymbolService.IsPathInsideRoot(root, path))
             .OrderBy(path => path.Count(character => character == Path.DirectorySeparatorChar))
             .ThenBy(path => IsSolution(path) ? 0 : 1)
             .ThenBy(path => path, StringComparer.Ordinal)
@@ -256,6 +277,7 @@ internal sealed class RoslynWorkspaceState : IDisposable
 
     private static IEnumerable<string> EnumerateProjectFiles(string root)
     {
+        var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
         var pending = new Stack<string>();
         pending.Push(root);
 
@@ -266,8 +288,8 @@ internal sealed class RoslynWorkspaceState : IDisposable
 
             try
             {
-                files = Directory.EnumerateFiles(directory).ToArray();
-                directories = Directory.EnumerateDirectories(directory).ToArray();
+                files = Directory.EnumerateFiles(directory, "*", options).ToArray();
+                directories = Directory.EnumerateDirectories(directory, "*", options).ToArray();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

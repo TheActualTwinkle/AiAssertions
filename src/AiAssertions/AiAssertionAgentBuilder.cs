@@ -24,6 +24,22 @@ public sealed class AiAssertionAgentBuilder
     }
 
     /// <summary>
+    /// Limits initial evidence and built-in file tools to the specified directory.
+    /// </summary>
+    /// <remarks>
+    /// Relative paths are resolved inside the automatically discovered codebase root.
+    /// Absolute paths select a directory directly. Requirement file paths are unaffected.
+    /// </remarks>
+    public AiAssertionAgentBuilder WithCodebaseRoot(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        _options = _options with { CodebaseRoot = path };
+
+        return this;
+    }
+
+    /// <summary>
     /// Sets the overall check timeout. The default is two minutes.
     /// </summary>
     public AiAssertionAgentBuilder WithTimeout(TimeSpan timeout)

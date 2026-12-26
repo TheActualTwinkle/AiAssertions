@@ -20,10 +20,15 @@ public sealed class ToolExecutionContext : IAsyncDisposable
     /// <param name="workingDirectory">The working directory used as the tool execution base.</param>
     /// <param name="codebaseRoot">The optional root used to build the shared file index.</param>
     public ToolExecutionContext(string workingDirectory, string? codebaseRoot = null)
+        : this(workingDirectory, codebaseRoot, null)
+    {
+    }
+
+    internal ToolExecutionContext(string workingDirectory, string? codebaseRoot, string? discoveredRoot)
     {
         WorkingDirectory = Path.GetFullPath(workingDirectory);
-        CodebaseRoot = Path.GetFullPath(codebaseRoot ?? WorkingDirectory);
-        FileIndex = new CodebaseFileIndex(CodebaseRoot);
+        CodebaseRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(codebaseRoot ?? WorkingDirectory));
+        FileIndex = new CodebaseFileIndex(CodebaseRoot, discoveredRoot);
     }
 
     /// <summary>

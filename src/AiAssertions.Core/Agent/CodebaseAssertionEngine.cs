@@ -133,8 +133,8 @@ internal sealed class CodebaseAssertionEngine
         CancellationToken cancellationToken)
     {
         var workingDirectory = _options.WorkingDirectory ?? Directory.GetCurrentDirectory();
-        var codebaseRoot = PathSafety.DiscoverRoot(workingDirectory);
-        var context = new ToolExecutionContext(workingDirectory, codebaseRoot);
+        var (root, discoveredRoot) = PathSafety.ResolveCodebaseRoot(workingDirectory, _options.CodebaseRoot);
+        var context = new ToolExecutionContext(workingDirectory, root, discoveredRoot);
 
         try
         {
@@ -461,13 +461,10 @@ internal sealed class CodebaseAssertionEngine
 
         foreach (var include in _options.IncludedPaths)
         {
-            var relativePath = Path.GetRelativePath(root, Path.GetFullPath(include, root));
-
-            if (Path.IsPathRooted(relativePath) || relativePath == ".." ||
-                relativePath.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            if (_options.CodebaseRoot is null && !PathSafety.IsWithinDirectory(root, Path.GetFullPath(include, root)))
                 continue;
 
-            var path = PathSafety.ResolveInsideRoot(root, relativePath);
+            var path = PathSafety.ResolveInsideRoot(root, include);
 
             if (File.Exists(path))
                 files.Add(path);

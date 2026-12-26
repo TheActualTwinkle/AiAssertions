@@ -10,34 +10,58 @@ internal static class PathSafety
     internal static string ToPortablePath(string path) =>
         path.Replace('\\', '/');
 
-    internal static string ResolveRoot(ToolExecutionContext context, string? requestedRoot)
+    internal static (string Root, string? DiscoveredRoot) ResolveCodebaseRoot(
+        string workingDirectory,
+        string? configuredRoot)
     {
-        var allowedRoot = DiscoverRoot(context.WorkingDirectory);
+        if (configuredRoot is null)
+            return (DiscoverRoot(workingDirectory), null);
 
-        if (string.IsNullOrWhiteSpace(requestedRoot))
-            return allowedRoot;
+        var discoveredRoot = Path.IsPathFullyQualified(configuredRoot) ? null : DiscoverRoot(workingDirectory);
+        var root = discoveredRoot is null ?
+            Path.GetFullPath(configuredRoot) :
+            ResolveInsideRoot(discoveredRoot, configuredRoot);
 
-        var fullRoot = Path.GetFullPath(requestedRoot);
-        var comparison = GetPathComparison();
+        if (!Directory.Exists(root))
+            throw new DirectoryNotFoundException($"Codebase root directory was not found: '{root}'.");
 
-        if (!IsInside(fullRoot, allowedRoot, comparison) ||
-            !IsInside(ResolvePhysicalPath(fullRoot), ResolvePhysicalPath(allowedRoot), comparison))
-            throw new InvalidOperationException("The requested root is outside the discovered project root.");
-
-        return fullRoot;
+        return (Path.TrimEndingDirectorySeparator(root), discoveredRoot);
     }
 
-    internal static string ResolveInsideRoot(string root, string relativePath)
-    {
-        var fullRoot = Path.GetFullPath(root);
-        var fullPath = Path.GetFullPath(Path.Combine(fullRoot, relativePath));
-        var comparison = GetPathComparison();
+    internal static string ResolveRoot(ToolExecutionContext context, string? requestedRoot) =>
+        string.IsNullOrWhiteSpace(requestedRoot) ?
+            context.CodebaseRoot :
+            ResolveInsideRoot(context.CodebaseRoot, requestedRoot);
 
-        if (!IsInside(fullPath, fullRoot, comparison) ||
-            !IsInside(ResolvePhysicalPath(fullPath), ResolvePhysicalPath(fullRoot), comparison))
+    internal static string ResolveInsideRoot(string root, string path)
+    {
+        var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path, root));
+
+        if (!IsInsideRoot(root, fullPath))
             throw new InvalidOperationException("The requested path is outside the project root.");
 
         return fullPath;
+    }
+
+    internal static bool IsWithinDirectory(string root, string path)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        return path.Equals(root, comparison) ||
+            (path.StartsWith(root, comparison) &&
+                (Path.EndsInDirectorySeparator(root) || path[root.Length] == Path.DirectorySeparatorChar));
+    }
+
+    internal static bool IsInsideRoot(string root, string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+
+        if (!IsWithinDirectory(root, fullPath))
+            return false;
+
+        var resolved = ResolvePhysicalPath(fullPath, root);
+
+        return resolved == fullPath || IsWithinDirectory(ResolvePhysicalPath(root), resolved);
     }
 
     internal static string DiscoverRoot(string workingDirectory)
@@ -75,48 +99,32 @@ internal static class PathSafety
         relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             .Any(segment => IgnoredDirectoryNames.Contains(segment));
 
-    private static bool IsInside(string path, string root, StringComparison comparison) =>
-        path.Equals(root, comparison) ||
-        path.StartsWith(root + Path.DirectorySeparatorChar, comparison);
-
-    private static string ResolvePhysicalPath(string path)
+    private static string ResolvePhysicalPath(string path, string? start = null, int depth = 0)
     {
-        var fullPath = Path.GetFullPath(path);
+        if (depth > 40)
+            throw new IOException("Too many symbolic links in the requested path.");
 
-        var pathRoot = Path.GetPathRoot(fullPath)
-            ?? throw new InvalidOperationException("Could not determine the path root.");
+        var current = start ?? Path.GetPathRoot(path)!;
 
-        var relativePath = Path.GetRelativePath(pathRoot, fullPath);
-
-        if (relativePath == ".")
-            return pathRoot;
-
-        var current = pathRoot;
-
-        foreach (var segment in relativePath.Split(
-            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-            StringSplitOptions.RemoveEmptyEntries))
+        foreach (var segment in Path.GetRelativePath(current, path).Split(Path.DirectorySeparatorChar))
         {
-            current = Path.Combine(current, segment);
-
-            FileSystemInfo fileSystemInfo = Directory.Exists(current) ?
-                new DirectoryInfo(current) :
-                new FileInfo(current);
-
-            if (!fileSystemInfo.Exists || (fileSystemInfo.Attributes & FileAttributes.ReparsePoint) == 0)
+            if (segment == ".")
                 continue;
 
-            var target = fileSystemInfo.ResolveLinkTarget(returnFinalTarget: true);
+            current = Path.Combine(current, segment);
+            FileSystemInfo entry = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
 
-            if (target is not null)
-                current = target.FullName;
+            if (!entry.Exists || (entry.Attributes & FileAttributes.ReparsePoint) == 0)
+                continue;
+
+            var target = entry.ResolveLinkTarget(returnFinalTarget: true)
+                ?? throw new IOException("Could not resolve a symbolic link.");
+
+            current = ResolvePhysicalPath(target.FullName, depth: depth + 1);
         }
 
-        return Path.GetFullPath(current);
+        return current;
     }
-
-    private static StringComparison GetPathComparison() =>
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private static readonly HashSet<string> IgnoredDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
     {

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Collections.Immutable;
+using AiAssertions.Core.Tools.Codebase;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.FindSymbols;
 
@@ -141,10 +142,10 @@ internal static class RoslynSymbolService
         {
             loaded_from = state.LoadedPath,
             project_count = state.Solution.ProjectIds.Count,
-            status = state.IsDegraded ? "degraded" : "healthy",
-            results_complete = !state.IsDegraded,
-            failure_count = state.FailureCount,
-            diagnostics = state.Diagnostics
+            status = state.Health.Status,
+            results_complete = state.Health.ResultsComplete,
+            failure_count = state.Health.FailureCount,
+            diagnostics = state.Health.Diagnostics
         };
 
     internal static NavigationScope CreateNavigationScope(
@@ -465,18 +466,8 @@ internal static class RoslynSymbolService
             DocumentationCommentId.GetFirstSymbolForDeclarationId(documentationId, compilation);
     }
 
-    internal static bool IsPathInsideRoot(string root, string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-            return false;
-
-        var relativePath = Path.GetRelativePath(root, path);
-
-        return !Path.IsPathRooted(relativePath) &&
-            relativePath != ".." &&
-            !relativePath.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal) &&
-            !relativePath.StartsWith($"..{Path.AltDirectorySeparatorChar}", StringComparison.Ordinal);
-    }
+    internal static bool IsPathInsideRoot(string root, string? path) =>
+        !string.IsNullOrWhiteSpace(path) && PathSafety.IsInsideRoot(root, path);
 
     internal static bool PathsEqual(string left, string right) =>
         Path

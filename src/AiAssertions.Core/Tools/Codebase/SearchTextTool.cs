@@ -74,7 +74,8 @@ internal sealed class SearchTextTool(string ripgrepExecutable = "rg") : JsonTool
 
             if (!IsInsideScope(file, scopedPath) ||
                 !PathGlobMatcher.Matches(relativePath, arguments.Glob) ||
-                !PathExtensionMatcher.Matches(file, arguments.Extension))
+                !PathExtensionMatcher.Matches(file, arguments.Extension) ||
+                !PathSafety.IsInsideRoot(root, file))
                 continue;
 
             try

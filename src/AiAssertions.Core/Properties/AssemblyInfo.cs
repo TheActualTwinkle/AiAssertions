@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("AiAssertions")]
+[assembly: InternalsVisibleTo("AiAssertions.Roslyn")]
 [assembly: InternalsVisibleTo("AiAssertions.Tests")]
 [assembly: InternalsVisibleTo("AiAssertions.Anthropic")]
 [assembly: InternalsVisibleTo("AiAssertions.DeepSeek")]

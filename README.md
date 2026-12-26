@@ -78,6 +78,7 @@ var agent = AiAssertionAgent
 | `WithoutExecutionTrace()`                                | Disables [execution tracing](#execution-trace).                                               | Disabled            |
 | `WithTools(tools)`                                       | Registers additional tools.                                                                   | Built-in tools only |
 | `WithAdditionalInstructions(instructions)`               | Appends instructions to the system prompt.                                                    | None                |
+| `WithCodebaseRoot(path)`                                 | Limits initial evidence and built-in file tools to one directory.                             | Automatic discovery |
 | `IncludeFile(path)`                                      | Gives the model a file as initial evidence.                                                   | None                |
 | `IncludeDirectory(path)`                                 | Recursively includes C# files as initial evidence.                                            | None                |
 

@@ -82,6 +82,8 @@ internal static class RipgrepTextSearch
             }
         };
 
+        process.StartInfo.ArgumentList.Add("--no-config");
+        process.StartInfo.ArgumentList.Add("--no-follow");
         process.StartInfo.ArgumentList.Add("--json");
         process.StartInfo.ArgumentList.Add("--ignore-case");
         process.StartInfo.ArgumentList.Add("--hidden");
@@ -127,6 +129,9 @@ internal static class RipgrepTextSearch
             var fullPath = Path.IsPathRooted(path) ?
                 Path.GetFullPath(path) :
                 Path.GetFullPath(Path.Combine(root, path));
+
+            if (!PathSafety.IsInsideRoot(root, fullPath))
+                return false;
 
             var matchIndex = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
             var snippet = TextSearchSnippet.Create(text, Math.Max(matchIndex, 0), query.Length);

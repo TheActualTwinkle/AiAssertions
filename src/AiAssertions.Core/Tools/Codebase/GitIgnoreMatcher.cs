@@ -2,13 +2,34 @@ namespace AiAssertions.Core.Tools.Codebase;
 
 internal sealed class GitIgnoreMatcher
 {
-    private readonly IReadOnlyList<GitIgnoreRule> _rules;
+    private readonly string _baseDirectory;
+    private readonly List<GitIgnoreRule> _rules = [];
+    private readonly Dictionary<string, bool> _ignoredDirectories = new(StringComparer.Ordinal);
 
-    private GitIgnoreMatcher(IReadOnlyList<GitIgnoreRule> rules) =>
-        _rules = rules;
+    private GitIgnoreMatcher(string baseDirectory) =>
+        _baseDirectory = baseDirectory;
 
-    internal static GitIgnoreMatcher Load(string root)
+    internal static GitIgnoreMatcher Load(string root, string? discoveredRoot)
     {
+        var baseDirectory = FindRepositoryRoot(root) ?? discoveredRoot ?? root;
+        var matcher = new GitIgnoreMatcher(baseDirectory);
+
+        // Only consult ancestor ignore files. File discovery stays inside the selected root.
+        var parents = new Stack<string>();
+
+        for (var directory = new DirectoryInfo(root).Parent;
+            directory is not null && PathSafety.IsWithinDirectory(baseDirectory, directory.FullName);
+            directory = directory.Parent)
+        {
+            var file = new FileInfo(Path.Combine(directory.FullName, ".gitignore"));
+
+            if (file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0)
+                parents.Push(file.FullName);
+        }
+
+        foreach (var file in parents)
+            matcher.LoadRules(file);
+
         var options = new EnumerationOptions
         {
             RecurseSubdirectories = true,
@@ -19,58 +40,85 @@ internal sealed class GitIgnoreMatcher
 
         var ignoreFiles = Directory
             .EnumerateFiles(root, ".gitignore", options)
-            .Select(path => new
-            {
-                Path = path,
-                RelativePath = Path.GetRelativePath(root, path).Replace('\\', '/')
-            })
-            .Where(item => !PathSafety.IsIgnoredPath(item.RelativePath))
-            .OrderBy(item => item.RelativePath.Count(character => character == '/'))
-            .ThenBy(item => item.RelativePath, StringComparer.Ordinal)
-            .ToArray();
+            .Where(path => !PathSafety.IsIgnoredPath(Path.GetRelativePath(root, path)))
+            .OrderBy(path => path.Count(character => character == Path.DirectorySeparatorChar))
+            .ThenBy(path => path, StringComparer.Ordinal);
 
-        var rules = new List<GitIgnoreRule>();
+        foreach (var file in ignoreFiles)
+            matcher.LoadRules(file);
 
-        foreach (var ignoreFile in ignoreFiles)
-        {
-            if (rules.Count > 0 && new GitIgnoreMatcher(rules).IsIgnored(ignoreFile.RelativePath))
-                continue;
-
-            var baseDirectory = Path.GetDirectoryName(ignoreFile.RelativePath)?.Replace('\\', '/') ?? string.Empty;
-
-            foreach (var rawLine in File.ReadLines(ignoreFile.Path))
-            {
-                var line = rawLine.TrimEnd();
-
-                if (line.Length == 0)
-                    continue;
-
-                if (line.StartsWith("\\#", StringComparison.Ordinal))
-                    line = line[1..];
-                else if (line.StartsWith('#'))
-                    continue;
-
-                var effectivePattern = line.StartsWith('!') ? line[1..] : line;
-
-                if (effectivePattern.Trim('/').Length == 0)
-                    continue;
-
-                rules.Add(GitIgnoreRule.Create(baseDirectory, line));
-            }
-        }
-
-        return new GitIgnoreMatcher(rules);
+        return matcher;
     }
 
-    internal bool IsIgnored(string relativePath)
-    {
-        var normalizedPath = relativePath.Replace('\\', '/');
-        var ignored = false;
+    internal bool IsIgnored(string path) =>
+        IsIgnored(PathSafety.GetPortableRelativePath(_baseDirectory, path), isDirectory: false);
 
-        foreach (var rule in _rules)
-            if (rule.Regex.IsMatch(normalizedPath))
-                ignored = !rule.Negated;
+    private bool IsIgnored(string relativePath, bool isDirectory)
+    {
+        var separator = relativePath.LastIndexOf('/');
+
+        if (separator >= 0 && IsDirectoryIgnored(relativePath[..separator]))
+            return true;
+
+        for (var index = _rules.Count - 1; index >= 0; index--)
+        {
+            var rule = _rules[index];
+
+            if ((isDirectory || !rule.DirectoryOnly) && rule.Regex.IsMatch(relativePath))
+                return !rule.Negated;
+        }
+
+        return false;
+    }
+
+    private bool IsDirectoryIgnored(string directory)
+    {
+        // Rules load parent-first, so a directory's own rules cannot change its visibility.
+        if (_ignoredDirectories.TryGetValue(directory, out var ignored))
+            return ignored;
+
+        ignored = IsIgnored(directory, isDirectory: true);
+        _ignoredDirectories.Add(directory, ignored);
 
         return ignored;
+    }
+
+    private static string? FindRepositoryRoot(string root)
+    {
+        for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
+            if (Path.Exists(Path.Combine(directory.FullName, ".git")))
+                return directory.FullName;
+
+        return null;
+    }
+
+    private void LoadRules(string path)
+    {
+        var directory = PathSafety.GetPortableRelativePath(_baseDirectory, Path.GetDirectoryName(path)!);
+
+        if (directory != "." && IsDirectoryIgnored(directory))
+            return;
+
+        var baseDirectory = directory == "." ? string.Empty : directory;
+
+        foreach (var rawLine in File.ReadLines(path))
+        {
+            var line = rawLine.TrimEnd();
+
+            if (line.Length == 0)
+                continue;
+
+            if (line.StartsWith("\\#", StringComparison.Ordinal))
+                line = line[1..];
+            else if (line.StartsWith('#'))
+                continue;
+
+            var effectivePattern = line.StartsWith('!') ? line[1..] : line;
+
+            if (effectivePattern.Trim('/').Length == 0)
+                continue;
+
+            _rules.Add(GitIgnoreRule.Create(baseDirectory, line));
+        }
     }
 }
