@@ -8,6 +8,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="Roslyn/Fixtures/**/*.cs" />
+    <None Remove="Roslyn/Fixtures/**/*" />
+    <Content Include="Roslyn/Fixtures/**/*" Exclude="**/obj/**/*;**/bin/**/*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.3.0" />
     <PackageReference Include="FluentAssertions" Version="8.9.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
@@ -20,6 +26,12 @@
   <ItemGroup>
     <ProjectReference Include="../../src/AiAssertions/AiAssertions.csproj" />
     <ProjectReference Include="../../src/AiAssertions.Anthropic/AiAssertions.Anthropic.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.DeepSeek/AiAssertions.DeepSeek.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.Gemini/AiAssertions.Gemini.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.Grok/AiAssertions.Grok.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.OpenAi/AiAssertions.OpenAi.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.OpenRouter/AiAssertions.OpenRouter.csproj" />
+    <ProjectReference Include="../../src/AiAssertions.Roslyn/AiAssertions.Roslyn.csproj" />
   </ItemGroup>
 
 </Project>

@@ -8,7 +8,7 @@ internal sealed class UserRepository
     public Task SaveAsync(RegisteredUser user, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        
+
         _users.Add(user);
 
         return Task.CompletedTask;

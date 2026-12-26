@@ -3,7 +3,7 @@ namespace AiAssertions.Core.Tools.Abstractions;
 /// <summary>
 /// Represents a reusable tool that an AI agent can call through a model provider.
 /// </summary>
-internal interface IAiTool
+public interface IAiTool
 {
     /// <summary>
     /// Gets the tool name exposed to the model.
@@ -27,5 +27,8 @@ internal interface IAiTool
     /// <param name="context">The execution context for local tool execution.</param>
     /// <param name="cancellationToken">A token used to cancel tool execution.</param>
     /// <returns>A JSON string containing the tool result.</returns>
-    ValueTask<string> ExecuteAsync(string argumentsJson, ToolExecutionContext context, CancellationToken cancellationToken = default);
+    ValueTask<string> ExecuteAsync(
+        string argumentsJson,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken = default);
 }

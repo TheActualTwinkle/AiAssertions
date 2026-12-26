@@ -10,7 +10,10 @@ internal sealed class FindFilesByNameTool : JsonTool<FindFilesByNameToolArgument
 
     public override string ParametersJsonSchema => """{"type":"object","required":["name"],"properties":{"root":{"type":"string"},"name":{"type":"string"},"include_ignored":{"type":"boolean","description":"Include files matched by .gitignore. Defaults to false; enable only for targeted searches when ignored files are explicitly relevant."},"max_results":{"type":"integer"},"offset":{"type":"integer","description":"Zero-based result offset. Use next_offset from the previous response."}}}""";
 
-    protected override async ValueTask<object> ExecuteAsync(FindFilesByNameToolArguments arguments, ToolExecutionContext context, CancellationToken cancellationToken)
+    protected override async ValueTask<object> ExecuteAsync(
+        FindFilesByNameToolArguments arguments,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(arguments.Name);
 
@@ -18,16 +21,22 @@ internal sealed class FindFilesByNameTool : JsonTool<FindFilesByNameToolArgument
 
         var max = Math.Clamp(arguments.MaxResults ?? 50, 1, 200);
         var offset = arguments.Offset ?? 0;
+
         if (offset < 0)
             throw new ArgumentOutOfRangeException(nameof(arguments.Offset), "Result offset must not be negative.");
 
-        var indexedFiles = await context.FileIndex.GetFilesAsync(root, cancellationToken, arguments.IncludeIgnored).ConfigureAwait(false);
+        var indexedFiles = await context.FileIndex.GetFilesAsync(
+            root,
+            cancellationToken,
+            arguments.IncludeIgnored).ConfigureAwait(false);
+
         var page = indexedFiles
             .Where(path => Path.GetFileName(path).Contains(arguments.Name, StringComparison.OrdinalIgnoreCase))
             .Select(path => PathSafety.GetPortableRelativePath(root, path))
             .Skip(offset)
             .Take(max + 1)
             .ToArray();
+
         var hasMore = page.Length > max;
         var files = page.Take(max).ToArray();
 

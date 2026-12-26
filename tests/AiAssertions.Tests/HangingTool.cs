@@ -2,7 +2,7 @@ using AiAssertions.Core.Tools.Abstractions;
 
 namespace AiAssertions.Tests;
 
-internal sealed class HangingTool : IAiTool
+internal sealed class HangingTool(bool useSharedState = false) : IAiTool
 {
     public string Name => "counting";
 
@@ -14,5 +14,10 @@ internal sealed class HangingTool : IAiTool
         string argumentsJson,
         ToolExecutionContext context,
         CancellationToken cancellationToken = default) =>
+        useSharedState ?
+            context.GetOrAddStateAsync("index", NeverComplete, cancellationToken) :
+            NeverComplete(cancellationToken);
+
+    private static ValueTask<string> NeverComplete(CancellationToken _) =>
         new(new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously).Task);
 }

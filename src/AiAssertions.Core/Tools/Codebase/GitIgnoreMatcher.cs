@@ -1,16 +1,35 @@
-using System.Text.RegularExpressions;
-
 namespace AiAssertions.Core.Tools.Codebase;
 
 internal sealed class GitIgnoreMatcher
 {
-    private readonly IReadOnlyList<Rule> _rules;
+    private readonly string _baseDirectory;
+    private readonly List<GitIgnoreRule> _rules = [];
+    private readonly Dictionary<string, bool> _ignoredDirectories = new(StringComparer.Ordinal);
 
-    private GitIgnoreMatcher(IReadOnlyList<Rule> rules) =>
-        _rules = rules;
+    private GitIgnoreMatcher(string baseDirectory) =>
+        _baseDirectory = baseDirectory;
 
-    internal static GitIgnoreMatcher Load(string root)
+    internal static GitIgnoreMatcher Load(string root, string? discoveredRoot)
     {
+        var baseDirectory = FindRepositoryRoot(root) ?? discoveredRoot ?? root;
+        var matcher = new GitIgnoreMatcher(baseDirectory);
+
+        // Only consult ancestor ignore files. File discovery stays inside the selected root.
+        var parents = new Stack<string>();
+
+        for (var directory = new DirectoryInfo(root).Parent;
+            directory is not null && PathSafety.IsWithinDirectory(baseDirectory, directory.FullName);
+            directory = directory.Parent)
+        {
+            var file = new FileInfo(Path.Combine(directory.FullName, ".gitignore"));
+
+            if (file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0)
+                parents.Push(file.FullName);
+        }
+
+        foreach (var file in parents)
+            matcher.LoadRules(file);
+
         var options = new EnumerationOptions
         {
             RecurseSubdirectories = true,
@@ -18,160 +37,88 @@ internal sealed class GitIgnoreMatcher
             ReturnSpecialDirectories = false,
             AttributesToSkip = FileAttributes.ReparsePoint
         };
+
         var ignoreFiles = Directory
             .EnumerateFiles(root, ".gitignore", options)
-            .Select(path => new
-            {
-                Path = path,
-                RelativePath = Path.GetRelativePath(root, path).Replace('\\', '/')
-            })
-            .Where(item => !PathSafety.IsIgnoredPath(item.RelativePath))
-            .OrderBy(item => item.RelativePath.Count(character => character == '/'))
-            .ThenBy(item => item.RelativePath, StringComparer.Ordinal)
-            .ToArray();
-        var rules = new List<Rule>();
+            .Where(path => !PathSafety.IsIgnoredPath(Path.GetRelativePath(root, path)))
+            .OrderBy(path => path.Count(character => character == Path.DirectorySeparatorChar))
+            .ThenBy(path => path, StringComparer.Ordinal);
 
-        foreach (var ignoreFile in ignoreFiles)
-        {
-            if (rules.Count > 0 && new GitIgnoreMatcher(rules).IsIgnored(ignoreFile.RelativePath))
-                continue;
+        foreach (var file in ignoreFiles)
+            matcher.LoadRules(file);
 
-            var baseDirectory = Path.GetDirectoryName(ignoreFile.RelativePath)?.Replace('\\', '/') ?? string.Empty;
-            foreach (var rawLine in File.ReadLines(ignoreFile.Path))
-            {
-                var line = rawLine.TrimEnd();
-                if (line.Length == 0)
-                    continue;
-
-                if (line.StartsWith("\\#", StringComparison.Ordinal))
-                    line = line[1..];
-                else if (line.StartsWith('#'))
-                    continue;
-
-                var effectivePattern = line.StartsWith('!') ? line[1..] : line;
-                if (effectivePattern.Trim('/').Length == 0)
-                    continue;
-
-                rules.Add(Rule.Create(baseDirectory, line));
-            }
-        }
-
-        return new GitIgnoreMatcher(rules);
+        return matcher;
     }
 
-    internal bool IsIgnored(string relativePath)
-    {
-        var normalizedPath = relativePath.Replace('\\', '/');
-        var ignored = false;
+    internal bool IsIgnored(string path) =>
+        IsIgnored(PathSafety.GetPortableRelativePath(_baseDirectory, path), isDirectory: false);
 
-        foreach (var rule in _rules)
-            if (rule.Regex.IsMatch(normalizedPath))
-                ignored = !rule.Negated;
+    private bool IsIgnored(string relativePath, bool isDirectory)
+    {
+        var separator = relativePath.LastIndexOf('/');
+
+        if (separator >= 0 && IsDirectoryIgnored(relativePath[..separator]))
+            return true;
+
+        for (var index = _rules.Count - 1; index >= 0; index--)
+        {
+            var rule = _rules[index];
+
+            if ((isDirectory || !rule.DirectoryOnly) && rule.Regex.IsMatch(relativePath))
+                return !rule.Negated;
+        }
+
+        return false;
+    }
+
+    private bool IsDirectoryIgnored(string directory)
+    {
+        // Rules load parent-first, so a directory's own rules cannot change its visibility.
+        if (_ignoredDirectories.TryGetValue(directory, out var ignored))
+            return ignored;
+
+        ignored = IsIgnored(directory, isDirectory: true);
+        _ignoredDirectories.Add(directory, ignored);
 
         return ignored;
     }
 
-    private sealed record Rule(bool Negated, Regex Regex)
+    private static string? FindRepositoryRoot(string root)
     {
-        internal static Rule Create(string baseDirectory, string pattern)
+        for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
+            if (Path.Exists(Path.Combine(directory.FullName, ".git")))
+                return directory.FullName;
+
+        return null;
+    }
+
+    private void LoadRules(string path)
+    {
+        var directory = PathSafety.GetPortableRelativePath(_baseDirectory, Path.GetDirectoryName(path)!);
+
+        if (directory != "." && IsDirectoryIgnored(directory))
+            return;
+
+        var baseDirectory = directory == "." ? string.Empty : directory;
+
+        foreach (var rawLine in File.ReadLines(path))
         {
-            var negated = pattern.StartsWith('!');
-            if (negated)
-                pattern = pattern[1..];
-            else if (pattern.StartsWith("\\!", StringComparison.Ordinal))
-                pattern = pattern[1..];
+            var line = rawLine.TrimEnd();
 
-            var anchored = pattern.StartsWith('/');
-            if (anchored)
-                pattern = pattern[1..];
+            if (line.Length == 0)
+                continue;
 
-            var directoryOnly = pattern.EndsWith('/');
-            pattern = pattern.TrimEnd('/');
-            var hasSlash = pattern.Contains('/');
-            var escapedBase = baseDirectory.Length == 0
-                ? string.Empty
-                : Regex.Escape(baseDirectory) + "/";
-            var prefix = anchored || hasSlash
-                ? "^" + escapedBase
-                : "^" + escapedBase + "(?:.*/)?";
-            var suffix = directoryOnly ? "/.*$" : "(?:/.*)?$";
-            var options = RegexOptions.CultureInvariant;
-            if (OperatingSystem.IsWindows())
-                options |= RegexOptions.IgnoreCase;
+            if (line.StartsWith("\\#", StringComparison.Ordinal))
+                line = line[1..];
+            else if (line.StartsWith('#'))
+                continue;
 
-            return new Rule(
-                negated,
-                new Regex(prefix + ConvertPattern(pattern) + suffix, options, TimeSpan.FromMilliseconds(100)));
-        }
+            var effectivePattern = line.StartsWith('!') ? line[1..] : line;
 
-        private static string ConvertPattern(string pattern)
-        {
-            var expression = new System.Text.StringBuilder(pattern.Length * 2);
+            if (effectivePattern.Trim('/').Length == 0)
+                continue;
 
-            for (var index = 0; index < pattern.Length; index++)
-            {
-                var character = pattern[index];
-                if (character == '\\' && index + 1 < pattern.Length)
-                {
-                    expression.Append(Regex.Escape(pattern[++index].ToString()));
-                    continue;
-                }
-
-                if (character == '*')
-                {
-                    if (index + 1 < pattern.Length && pattern[index + 1] == '*')
-                    {
-                        index++;
-                        if (index + 1 < pattern.Length && pattern[index + 1] == '/')
-                        {
-                            index++;
-                            expression.Append("(?:.*/)?");
-                        }
-                        else
-                        {
-                            expression.Append(".*");
-                        }
-                    }
-                    else
-                    {
-                        expression.Append("[^/]*");
-                    }
-
-                    continue;
-                }
-
-                if (character == '[')
-                {
-                    var closingBracket = pattern.IndexOf(']', index + 1);
-                    if (closingBracket > index + 1)
-                    {
-                        var characterClass = pattern[(index + 1)..closingBracket];
-                        expression.Append('[');
-                        if (characterClass.StartsWith('!'))
-                        {
-                            expression.Append('^');
-                            characterClass = characterClass[1..];
-                        }
-
-                        foreach (var classCharacter in characterClass)
-                            expression.Append(classCharacter switch
-                            {
-                                '\\' => @"\\",
-                                ']' => @"\]",
-                                '^' => @"\^",
-                                _ => classCharacter.ToString()
-                            });
-
-                        expression.Append(']');
-                        index = closingBracket;
-                        continue;
-                    }
-                }
-
-                expression.Append(character == '?' ? "[^/]" : Regex.Escape(character.ToString()));
-            }
-
-            return expression.ToString();
+            _rules.Add(GitIgnoreRule.Create(baseDirectory, line));
         }
     }
 }

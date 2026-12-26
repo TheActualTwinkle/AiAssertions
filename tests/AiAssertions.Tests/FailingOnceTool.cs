@@ -18,8 +18,9 @@ internal sealed class FailingOnceTool : IAiTool
         CancellationToken cancellationToken = default)
     {
         Executions++;
-        return Executions == 1
-            ? throw new InvalidOperationException("Transient failure.")
-            : ValueTask.FromResult("""{"value":1}""");
+
+        return Executions == 1 ?
+            throw new InvalidOperationException("Transient failure.") :
+            ValueTask.FromResult("""{"value":1}""");
     }
 }

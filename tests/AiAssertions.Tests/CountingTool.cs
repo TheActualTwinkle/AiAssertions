@@ -18,6 +18,7 @@ internal sealed class CountingTool : IAiTool
         CancellationToken cancellationToken = default)
     {
         Executions++;
+
         return ValueTask.FromResult("""{"value":1}""");
     }
 }

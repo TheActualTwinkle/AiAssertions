@@ -18,19 +18,21 @@ internal static class TextSearchSnippet
         start = Math.Clamp(start, 0, line.Length - contentBudget);
 
         var matchEnd = matchIndex + matchLength;
+
         if (matchEnd > start + contentBudget)
             start = Math.Clamp(matchEnd - contentBudget, 0, line.Length - contentBudget);
 
         var end = Math.Min(line.Length, start + contentBudget);
+
         if (start > 0 && start < line.Length && char.IsLowSurrogate(line[start]))
             start++;
+
         if (end > start && end < line.Length && char.IsHighSurrogate(line[end - 1]))
             end--;
 
         var prefix = start > 0 ? marker : string.Empty;
         var suffix = end < line.Length ? marker : string.Empty;
+
         return new TextSearchSnippetResult(string.Concat(prefix, line.AsSpan(start, end - start), suffix), true);
     }
 }
-
-internal readonly record struct TextSearchSnippetResult(string Text, bool Truncated);

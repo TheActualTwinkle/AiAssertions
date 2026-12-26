@@ -11,6 +11,7 @@ internal sealed class PasswordRegistrationService(UserRepository users)
 
         var salt = RandomNumberGenerator.GetBytes(16);
         var hash = HashPassword(password, salt);
+
         var user = new RegisteredUser
         {
             Email = email,
@@ -24,7 +25,7 @@ internal sealed class PasswordRegistrationService(UserRepository users)
     private static byte[] HashPassword(string password, byte[] salt)
     {
         using var hmac = new HMACSHA256(salt);
-        
+
         return hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(password));
     }
 }

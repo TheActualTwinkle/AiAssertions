@@ -12,7 +12,7 @@ namespace AiAssertions.Core.Agent;
 internal sealed class CodebaseAssertionEngine
 {
     private const string DefaultSystemPrompt = """
-                                                You are AiAssert, a strict codebase assertion agent.
+                                                You are a strict codebase assertion agent.
                                                 Decide whether the requirement is satisfied by gathering evidence with tools.
                                                 You cannot access the filesystem directly. Use only the provided tools.
                                                 The user message includes execution_context.codebase_root. Use that root for tool calls.
@@ -28,15 +28,10 @@ internal sealed class CodebaseAssertionEngine
                                                 Stop gathering evidence as soon as the verdict is logically conclusive, but not before.
                                                 Never claim that runtime behavior was verified unless a tool actually executed it or concrete code evidence proves it. Distinguish static evidence from executed behavior.
                                                 Do not call list_projects or search_files when the relevant files are already present in pre-included evidence.
-                                                Keep discovery queries narrow and relevant to minimize noise and token usage. Discovery tools exclude paths matched by .gitignore by default, but read_file can read an explicitly named ignored file. 
+                                                Keep discovery queries narrow and relevant to minimize noise and token usage. Discovery tools exclude paths matched by .gitignore by default, but read_file can read an explicitly named ignored file.
                                                 When relevant evidence or documentation provides an exact path, call read_file directly even if discovery did not return it. Use include_ignored=true only for a targeted search when ignored files are explicitly relevant and the exact path is unknown.
 
-                                                Batch up to 4 independent tool calls when necessary.
-                                                If you know several files, names, or searches that are all needed, request no more than 4 of those tool calls in the same assistant turn.
-                                                Prefer one broad discovery turn followed by one batched evidence-reading turn over many single-tool turns.
-                                                Do not wait for read_file("A.cs") before requesting read_file("B.cs") when both files are already known.
-
-                                                When you ready to return a verdict, do not call any more tools and return the JSON in a single code block.
+                                                When you are ready to return a verdict, do not call any more tools and return the JSON in a single code block.
                                                 Return the final verdict as strict JSON only:
                                                 {"passed":true|false,"confidence":0.0-1.0,"is_conclusive":true|false,"reason":"...","evidence":[{"file":"...","start_line":1,"end_line":3,"description":"..."}],"missing_evidence":[{"description":"...","expected_location":"..."}]}
                                                 If you cannot find enough relevant code or evidence, return "is_conclusive": false, "passed": false, and explain what is missing.
@@ -47,7 +42,7 @@ internal sealed class CodebaseAssertionEngine
                                                 "evidence" must contain only concrete code evidence with exact file paths (relative to codebase root) and one-based line ranges.
                                                 Every evidence line range must directly contain all code supporting its description. If a description relies on code from separate ranges or files, split it into multiple evidence entries.
                                                 "missing_evidence" must describe relevant evidence that was expected or needed but not found.
-                                                If any of this rules are violated, the verdict will be considered invalid and the assertion will fail.
+                                                If any of these rules are violated, the verdict will be considered invalid and the assertion will fail.
 
                                                 NEVER ESCAPE FILE PATHS. Use forward slashes (/) only as directory separators, even on Windows.
                                                 e.g.: "file":"SampleCode/Security/PasswordRegistrationService.cs"
@@ -58,20 +53,21 @@ internal sealed class CodebaseAssertionEngine
                                                 ```
                                                 """;
 
-    private readonly IToolCallingClient _client;
+    private readonly IAiModelClient _client;
     private readonly CodebaseAssertionOptions _options;
     private readonly IReadOnlyDictionary<string, IAiTool> _toolsByName;
     private readonly IReadOnlyList<AiToolDefinition> _toolDefinitions;
 
     internal CodebaseAssertionEngine(
-        IToolCallingClient client,
+        IAiModelClient client,
         IEnumerable<IAiTool>? tools = null,
         CodebaseAssertionOptions? options = null)
     {
         _client = client;
-        IReadOnlyList<IAiTool> tools1 = (tools ?? DefaultCodebaseTools.Create()).ToArray();
-        _toolsByName = tools1.ToDictionary(tool => tool.Name, StringComparer.Ordinal);
-        _toolDefinitions = tools1
+        var availableTools = (tools ?? DefaultCodebaseTools.Create()).ToArray();
+        _toolsByName = availableTools.ToDictionary(tool => tool.Name, StringComparer.Ordinal);
+
+        _toolDefinitions = availableTools
             .Select(tool => new AiToolDefinition
             {
                 Name = tool.Name,
@@ -79,36 +75,41 @@ internal sealed class CodebaseAssertionEngine
                 ParametersJsonSchema = tool.ParametersJsonSchema
             })
             .ToArray();
+
         _options = options ?? new CodebaseAssertionOptions();
     }
 
-    internal async Task<AiAssertionResult> EvaluateAsync(string requirement, CancellationToken cancellationToken = default)
+    internal async Task<AgentResult> EvaluateAsync(string requirement, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requirement);
 
-        var traceRecorder = _options.ExecutionTraceEnabled
-            ? new AiAssertionExecutionTraceRecorder()
-            : null;
-        var client = traceRecorder is null
-            ? _client
-            : new ExecutionTraceRecordingClient(_client, traceRecorder);
+        var traceRecorder = _options.ExecutionTraceEnabled ?
+            new AgentExecutionTraceRecorder() :
+            null;
+
+        var client = new ModelExchangeClient(_client, traceRecorder);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         if (_options.Timeout > TimeSpan.Zero)
             timeoutCts.CancelAfter(_options.Timeout);
 
-        AiAssertionResult result;
+        AgentResult result;
 
         try
         {
-            result = await EvaluateCoreAsync(requirement, client, traceRecorder, timeoutCts.Token).ConfigureAwait(false);
+            result = await EvaluateCoreAsync(
+                requirement,
+                client,
+                traceRecorder,
+                timeoutCts.Token)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (
-            !cancellationToken.IsCancellationRequested
-            && _options.Timeout > TimeSpan.Zero
-            && timeoutCts.IsCancellationRequested)
+            !cancellationToken.IsCancellationRequested &&
+            _options.Timeout > TimeSpan.Zero &&
+            timeoutCts.IsCancellationRequested)
         {
-            result = new AiAssertionResult
+            result = new AgentResult
             {
                 Passed = false,
                 Confidence = 0,
@@ -125,16 +126,37 @@ internal sealed class CodebaseAssertionEngine
         return result with { ExecutionTrace = traceRecorder.Snapshot() };
     }
 
-    private async Task<AiAssertionResult> EvaluateCoreAsync(
+    private async Task<AgentResult> EvaluateCoreAsync(
         string requirement,
-        IToolCallingClient client,
-        AiAssertionExecutionTraceRecorder? traceRecorder,
+        ModelExchangeClient client,
+        AgentExecutionTraceRecorder? traceRecorder,
         CancellationToken cancellationToken)
     {
         var workingDirectory = _options.WorkingDirectory ?? Directory.GetCurrentDirectory();
-        var codebaseRoot = PathSafety.DiscoverRoot(workingDirectory);
-        var context = new ToolExecutionContext(workingDirectory, codebaseRoot);
-        var userMessage = await BuildUserMessageAsync(requirement, codebaseRoot, cancellationToken).ConfigureAwait(false);
+        var (root, discoveredRoot) = PathSafety.ResolveCodebaseRoot(workingDirectory, _options.CodebaseRoot);
+        var context = new ToolExecutionContext(workingDirectory, root, discoveredRoot);
+
+        try
+        {
+            return await RunCheckAsync(requirement, client, traceRecorder, context, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            // Cleanup continues even if a tool factory ignores the assertion deadline.
+            await context.DisposeAsync().AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<AgentResult> RunCheckAsync(
+        string requirement,
+        ModelExchangeClient client,
+        AgentExecutionTraceRecorder? traceRecorder,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken)
+    {
+        var userMessage = await BuildUserMessageAsync(requirement, context.CodebaseRoot, cancellationToken)
+            .ConfigureAwait(false);
 
         var messages = new List<AiChatMessage>
         {
@@ -149,61 +171,29 @@ internal sealed class CodebaseAssertionEngine
                 Content = userMessage
             }
         };
+
         var conversationCheckpoint = new CodebaseConversationCheckpoint();
+        var contextBudget = new CodebaseContextBudget(_client, _toolDefinitions);
 
-        for (var step = 0; step < _options.MaxToolIterations; step++)
+        for (var step = 0; step < _options.MaxIterations; step++)
         {
-            var compactionActivity = traceRecorder?.Begin();
-            var previousRevision = conversationCheckpoint.Revision;
-            var requestMessages = await CodebaseConversationCompactor
-                .BuildRequestMessagesAsync(
-                    messages,
-                    client,
-                    conversationCheckpoint,
-                    _options.ConversationCompactionEnabled,
-                    _options.RecentToolCallTurns,
-                    _options.MaxCompactedToolResultChars,
-                    _options.MaxCompactedStateChars,
-                    _options.MaxRequestTokens,
-                    _options.RequestTokenEstimator,
-                    cancellationToken)
+            var (response, failure) = await RunIterationAsync(
+                client,
+                messages,
+                conversationCheckpoint,
+                contextBudget,
+                traceRecorder,
+                step + 1,
+                cancellationToken)
                 .ConfigureAwait(false);
-            var compactedThroughMessageIndex = conversationCheckpoint.CompactedThroughMessageIndex;
-            var removedMessageCount = Math.Min(
-                Math.Max(compactedThroughMessageIndex - 2, 0),
-                Math.Max(messages.Count - 2, 0));
-            conversationCheckpoint.PruneCompactedPrefix(messages);
 
-            if (traceRecorder is not null
-                && compactionActivity is not null
-                && conversationCheckpoint.Revision != previousRevision)
-                traceRecorder.Complete(
-                    compactionActivity.Value,
-                    AiAssertionExecutionTraceEntryKind.ConversationCompaction,
-                    $"revision_{conversationCheckpoint.Revision}",
-                    new
-                    {
-                        iteration = step + 1,
-                        revision = conversationCheckpoint.Revision,
-                        compacted_through_message_index = compactedThroughMessageIndex,
-                        removed_message_count = removedMessageCount,
-                        semantic_summary = conversationCheckpoint.SemanticSummary
-                    });
-
-            var responseTask = client.GetToolResponseAsync(
-                new AiToolRequest
-                {
-                    Messages = requestMessages,
-                    Tools = _toolDefinitions
-                }, cancellationToken);
-            var response = traceRecorder is null
-                ? await responseTask.WaitAsync(cancellationToken).ConfigureAwait(false)
-                : await responseTask.ConfigureAwait(false);
+            if (response is null)
+                return new AgentResult { IsConclusive = false, Reason = failure! };
 
             if (response.ToolCalls.Count == 0)
             {
                 if (string.IsNullOrWhiteSpace(response.Content))
-                    return new AiAssertionResult
+                    return new AgentResult
                     {
                         Passed = false,
                         Confidence = 0,
@@ -216,7 +206,7 @@ internal sealed class CodebaseAssertionEngine
                 var result = AssertionJson.ParseVerdict(response.Content);
 
                 traceRecorder?.Record(
-                    AiAssertionExecutionTraceEntryKind.ModelVerdictReceived,
+                    AgentExecutionTraceEntryKind.ModelVerdictReceived,
                     "model_verdict",
                     new
                     {
@@ -234,12 +224,14 @@ internal sealed class CodebaseAssertionEngine
             {
                 Role = "assistant",
                 Content = response.Content ?? string.Empty,
-                ToolCalls = response.ToolCalls
+                ToolCalls = response.ToolCalls,
+                Continuation = response.Continuation
             });
 
-            var toolMessages = await Task
-                .WhenAll(response.ToolCalls.Select(call => ExecuteToolCallAsync(call, context, traceRecorder, cancellationToken)))
-                .ConfigureAwait(false);
+            var executions = response.ToolCalls.Select((call, index) =>
+                ExecuteToolCallAsync(call, index, context, traceRecorder, cancellationToken));
+
+            var toolMessages = await Task.WhenAll(executions).ConfigureAwait(false);
 
             messages.AddRange(toolMessages);
         }
@@ -252,17 +244,17 @@ internal sealed class CodebaseAssertionEngine
             recentMessages.AppendLine(message.Content);
         }
 
-        return new AiAssertionResult
+        return new AgentResult
         {
             Passed = false,
             Confidence = 0,
-            Reason = $"Exceeded {_options.MaxToolIterations} tool iterations.",
+            Reason = $"Exceeded {_options.MaxIterations} iterations.",
             Evidence = [],
             MissingEvidence =
             [
-                new AiAssertionMissingEvidence
+                new AgentMissingEvidence
                 {
-                    Description = "The model did not reach a verdict before the tool iteration limit.",
+                    Description = "The model did not reach a verdict before the iteration limit.",
                     ExpectedLocation = recentMessages.ToString()
                 }
             ],
@@ -270,16 +262,116 @@ internal sealed class CodebaseAssertionEngine
         };
     }
 
-    private string BuildSystemPrompt()
+    private async Task<(AiModelResponse? Response, string? Failure)> RunIterationAsync(
+        ModelExchangeClient client,
+        List<AiChatMessage> messages,
+        CodebaseConversationCheckpoint conversationCheckpoint,
+        CodebaseContextBudget contextBudget,
+        AgentExecutionTraceRecorder? traceRecorder,
+        int iteration,
+        CancellationToken cancellationToken)
     {
-        var systemPrompt = _options.SystemPrompt ?? DefaultSystemPrompt;
+        RequestSize? rejectedSize = null;
 
-        return string.IsNullOrWhiteSpace(_options.AdditionalSystemPrompt)
-            ? systemPrompt
-            : string.Concat(systemPrompt.TrimEnd(), Environment.NewLine, Environment.NewLine, _options.AdditionalSystemPrompt.Trim());
+        while (true)
+        {
+            var compactionActivity = traceRecorder?.Begin();
+            var previousRevision = conversationCheckpoint.Revision;
+
+            var requestMessages = await CodebaseConversationCompactor
+                .BuildRequestMessagesAsync(
+                    messages,
+                    client,
+                    conversationCheckpoint,
+                    _options,
+                    contextBudget,
+                    cancellationToken,
+                    rejectedSize)
+                .ConfigureAwait(false);
+
+            var compactedThroughMessageIndex = conversationCheckpoint.CompactedThroughMessageIndex;
+
+            var removedMessageCount = compactedThroughMessageIndex - 2;
+
+            if (conversationCheckpoint.Revision != previousRevision)
+                conversationCheckpoint.UpdateHistory(messages, requestMessages);
+
+            if (traceRecorder is not null &&
+                compactionActivity is not null &&
+                conversationCheckpoint.Revision != previousRevision)
+                traceRecorder.Complete(
+                    compactionActivity.Value,
+                    AgentExecutionTraceEntryKind.ConversationCompaction,
+                    $"revision_{conversationCheckpoint.Revision}",
+                    new
+                    {
+                        iteration,
+                        revision = conversationCheckpoint.Revision,
+                        compacted_through_message_index = compactedThroughMessageIndex,
+                        removed_message_count = removedMessageCount,
+                        semantic_summary = conversationCheckpoint.SemanticSummary
+                    });
+
+            if (rejectedSize.HasValue && requestMessages.Count <= 2)
+                return (null, "The model context window was exceeded and no smaller request retained evidence.");
+
+            var count = await contextBudget.CountAsync(requestMessages, true, cancellationToken).ConfigureAwait(false);
+
+            if (contextBudget.BlocksGeneration(count))
+            {
+                var limit = count.IsEstimate ? _client.MaxInputTokens : contextBudget.MaxInputTokens;
+                var source = count.IsEstimate ? "Estimated" : "Confirmed";
+
+                return (null, $"{source} input token count {count.TotalTokens} exceeds the limit of {limit}.");
+            }
+
+            var request = new AiModelRequest { Messages = requestMessages, Tools = _toolDefinitions };
+
+            try
+            {
+                var response = await client
+                    .GetResponseAsync(request, count, cancellationToken)
+                    .ConfigureAwait(false);
+
+                contextBudget.RecordUsage(requestMessages, response);
+
+                return (response, null);
+            }
+            catch (ContextWindowExceededException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (rejectedSize.HasValue)
+                    return (null, "The model context window was exceeded again after compaction.");
+
+                if (requestMessages.Count <= 2)
+                    return (null, "The required messages and tools exceed the model context window.");
+
+                rejectedSize = await contextBudget
+                    .MeasureAsync(requestMessages, cancellationToken)
+                    .ConfigureAwait(false);
+
+                contextBudget.Reset();
+            }
+        }
     }
 
-    private async Task<string> BuildUserMessageAsync(string requirement, string codebaseRoot, CancellationToken cancellationToken)
+    private string BuildSystemPrompt()
+    {
+        if (string.IsNullOrWhiteSpace(_options.AdditionalInstructions))
+            return DefaultSystemPrompt;
+
+        return string.Join(
+            Environment.NewLine,
+            DefaultSystemPrompt.TrimEnd(),
+            string.Empty,
+            _options.AdditionalInstructions);
+    }
+
+    private async Task<string> BuildUserMessageAsync(
+        string requirement,
+        string codebaseRoot,
+        CancellationToken cancellationToken)
     {
         var builder = new StringBuilder();
 
@@ -305,12 +397,11 @@ internal sealed class CodebaseAssertionEngine
 
     private async Task<string> ReadIncludedEvidenceAsync(string codebaseRoot, CancellationToken cancellationToken)
     {
-        var files = ResolveIncludedFiles(codebaseRoot).Take(20).ToArray();
+        var files = ResolveIncludedFiles(codebaseRoot, cancellationToken).Take(20).ToArray();
 
         if (files.Length == 0)
             return string.Empty;
 
-        var root = codebaseRoot;
         var builder = new StringBuilder();
 
         foreach (var file in files)
@@ -322,7 +413,7 @@ internal sealed class CodebaseAssertionEngine
             if (text.Length > 30_000)
                 text = text[..30_000];
 
-            builder.AppendLine($"File: {PathSafety.GetPortableRelativePath(root, file)}");
+            builder.AppendLine($"File: {PathSafety.GetPortableRelativePath(codebaseRoot, file)}");
             builder.AppendLine($"```{GetMarkdownLanguage(file)}");
             builder.AppendLine(text);
             builder.AppendLine("```");
@@ -364,37 +455,52 @@ internal sealed class CodebaseAssertionEngine
             _ => string.Empty
         };
 
-    private IReadOnlyList<string> ResolveIncludedFiles(string workingDirectory)
+    private IEnumerable<string> ResolveIncludedFiles(string root, CancellationToken cancellationToken)
     {
-        var root = Path.GetFullPath(workingDirectory);
         var files = new SortedSet<string>(StringComparer.Ordinal);
 
         foreach (var include in _options.IncludedPaths)
         {
-            var fullPath = Path.GetFullPath(Path.Combine(root, include));
-            if (!fullPath.Equals(root, StringComparison.Ordinal) && !fullPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            if (_options.CodebaseRoot is null && !PathSafety.IsWithinDirectory(root, Path.GetFullPath(include, root)))
                 continue;
 
-            if (File.Exists(fullPath))
-                files.Add(fullPath);
-            else if (Directory.Exists(fullPath))
-                foreach (var file in Directory.EnumerateFiles(fullPath, "*.cs", SearchOption.AllDirectories))
-                    if (!file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                        && !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-                        files.Add(file);
+            var path = PathSafety.ResolveInsideRoot(root, include);
+
+            if (File.Exists(path))
+                files.Add(path);
+            else if (Directory.Exists(path))
+                files.UnionWith(EnumerateSourceFiles(path, cancellationToken));
         }
 
-        foreach (var typeName in _options.IncludedTypes)
-            foreach (var file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
-                if (!file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                    && !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                    && File.ReadLines(file).Any(line => line.Contains($"class {typeName}", StringComparison.Ordinal)
-                        || line.Contains($"record {typeName}", StringComparison.Ordinal)
-                        || line.Contains($"interface {typeName}", StringComparison.Ordinal)
-                        || line.Contains($"struct {typeName}", StringComparison.Ordinal)))
+        if (_options.SourceFilter is { } matches)
+            foreach (var file in EnumerateSourceFiles(root, cancellationToken))
+                if (!files.Contains(file) && matches(File.ReadAllText(file), cancellationToken))
                     files.Add(file);
 
-        return files.ToArray();
+        return files;
+    }
+
+    private static IEnumerable<string> EnumerateSourceFiles(string path, CancellationToken cancellationToken)
+    {
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
+
+        var separator = Path.DirectorySeparatorChar;
+        var bin = $"{separator}bin{separator}";
+        var obj = $"{separator}obj{separator}";
+
+        foreach (var file in Directory.EnumerateFiles(path, "*.cs", options))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (file.Contains(bin, StringComparison.Ordinal) || file.Contains(obj, StringComparison.Ordinal))
+                continue;
+
+            yield return file;
+        }
     }
 
     private static async Task<string> ExecuteToolAsync(
@@ -419,8 +525,9 @@ internal sealed class CodebaseAssertionEngine
 
     private async Task<AiChatMessage> ExecuteToolCallAsync(
         AiToolCall call,
+        int responseCallIndex,
         ToolExecutionContext context,
-        AiAssertionExecutionTraceRecorder? traceRecorder,
+        AgentExecutionTraceRecorder? traceRecorder,
         CancellationToken cancellationToken)
     {
         var activity = traceRecorder?.Begin();
@@ -429,9 +536,20 @@ internal sealed class CodebaseAssertionEngine
 
         try
         {
-            if (_toolsByName.TryGetValue(call.Name, out var tool))
+            var limit = _options.MaxToolCallsPerIteration;
+
+            if (responseCallIndex >= limit)
+                content = JsonSerializer.Serialize(
+                    new
+                    {
+                        error = $"Tool call skipped. The limit is {limit} calls per iteration. " +
+                            "Request this call again in a later iteration if still needed."
+                    },
+                    AssertionJson.Options);
+            else if (_toolsByName.TryGetValue(call.Name, out var tool))
             {
                 var cacheKey = CreateToolCacheKey(call);
+
                 var cachedResult = await context
                     .GetOrAddToolResultAsync(
                         cacheKey,
@@ -441,21 +559,19 @@ internal sealed class CodebaseAssertionEngine
                     .ConfigureAwait(false);
 
                 cacheHit = cachedResult.CacheHit;
-                content = cacheHit
-                    ? MarkToolResultAsCached(cachedResult.Content)
-                    : cachedResult.Content;
+                content = cacheHit ? MarkToolResultAsCached(cachedResult.Content) : cachedResult.Content;
             }
             else
-            {
-                content = JsonSerializer.Serialize(new { error = $"Unknown tool '{call.Name}'." }, AssertionJson.Options);
-            }
+                content = JsonSerializer.Serialize(
+                    new { error = $"Unknown tool '{call.Name}'." },
+                    AssertionJson.Options);
         }
         catch (Exception exception)
         {
             if (traceRecorder is not null && activity is not null)
                 traceRecorder.Complete(
                     activity.Value,
-                    AiAssertionExecutionTraceEntryKind.ToolExecution,
+                    AgentExecutionTraceEntryKind.ToolExecution,
                     call.Name,
                     new
                     {
@@ -470,7 +586,7 @@ internal sealed class CodebaseAssertionEngine
         if (traceRecorder is not null && activity is not null)
             traceRecorder.Complete(
                 activity.Value,
-                AiAssertionExecutionTraceEntryKind.ToolExecution,
+                AgentExecutionTraceEntryKind.ToolExecution,
                 call.Name,
                 new
                 {
@@ -490,7 +606,7 @@ internal sealed class CodebaseAssertionEngine
     }
 
     private static string CreateToolCacheKey(AiToolCall call) =>
-        string.Concat(call.Name, "\n", CanonicalizeJson(call.ArgumentsJson));
+        string.Concat(call.Name, "\n", AssertionJson.CanonicalizeToolArguments(call.ArgumentsJson));
 
     private static JsonNode ParseTraceJson(string json)
     {
@@ -509,67 +625,13 @@ internal sealed class CodebaseAssertionEngine
         try
         {
             using var document = JsonDocument.Parse(content);
-            return document.RootElement.ValueKind != JsonValueKind.Object
-                || !document.RootElement.TryGetProperty("error", out _);
+
+            return document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("error", out _);
         }
         catch (JsonException)
         {
             return true;
-        }
-    }
-
-    private static string CanonicalizeJson(string json)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            var builder = new StringBuilder();
-            WriteCanonicalJson(document.RootElement, builder);
-            return builder.ToString();
-        }
-        catch (JsonException)
-        {
-            return json.Trim();
-        }
-    }
-
-    private static void WriteCanonicalJson(JsonElement element, StringBuilder builder)
-    {
-        switch (element.ValueKind)
-        {
-            case JsonValueKind.Object:
-                builder.Append('{');
-                var firstProperty = true;
-                foreach (var property in element.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
-                {
-                    if (!firstProperty)
-                        builder.Append(',');
-
-                    firstProperty = false;
-                    builder.Append(JsonSerializer.Serialize(property.Name, AssertionJson.Options));
-                    builder.Append(':');
-                    WriteCanonicalJson(property.Value, builder);
-                }
-
-                builder.Append('}');
-                break;
-            case JsonValueKind.Array:
-                builder.Append('[');
-                var firstItem = true;
-                foreach (var item in element.EnumerateArray())
-                {
-                    if (!firstItem)
-                        builder.Append(',');
-
-                    firstItem = false;
-                    WriteCanonicalJson(item, builder);
-                }
-
-                builder.Append(']');
-                break;
-            default:
-                builder.Append(element.GetRawText());
-                break;
         }
     }
 
@@ -578,9 +640,11 @@ internal sealed class CodebaseAssertionEngine
         try
         {
             var node = JsonNode.Parse(content);
+
             if (node is JsonObject result)
             {
                 result["cached"] = true;
+
                 return result.ToJsonString(AssertionJson.Options);
             }
 

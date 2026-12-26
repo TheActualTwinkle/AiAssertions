@@ -37,10 +37,11 @@ internal static class RipgrepTextSearch
             while (await process.StandardOutput.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (TryParseMatch(root, query, line, out var match)
-                    && allowedFiles?.Contains(match.File) != false
-                    && PathExtensionMatcher.Matches(match.File, extension)
-                    && PathGlobMatcher.Matches(match.File, glob))
+
+                if (TryParseMatch(root, query, line, out var match) &&
+                    allowedFiles?.Contains(match.File) != false &&
+                    PathExtensionMatcher.Matches(match.File, extension) &&
+                    PathGlobMatcher.Matches(match.File, glob))
                     matches.Add(match);
 
                 if (matches.Count < maxResults)
@@ -52,6 +53,7 @@ internal static class RipgrepTextSearch
 
             await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
             await errorTask.ConfigureAwait(false);
+
             return process.ExitCode is 0 or 1 || matches.Count > 0 ? matches : null;
         }
         catch (OperationCanceledException)
@@ -80,6 +82,8 @@ internal static class RipgrepTextSearch
             }
         };
 
+        process.StartInfo.ArgumentList.Add("--no-config");
+        process.StartInfo.ArgumentList.Add("--no-follow");
         process.StartInfo.ArgumentList.Add("--json");
         process.StartInfo.ArgumentList.Add("--ignore-case");
         process.StartInfo.ArgumentList.Add("--hidden");
@@ -98,6 +102,7 @@ internal static class RipgrepTextSearch
         process.StartInfo.ArgumentList.Add("--");
         process.StartInfo.ArgumentList.Add(query);
         process.StartInfo.ArgumentList.Add(string.IsNullOrWhiteSpace(path) ? root : PathSafety.ResolveInsideRoot(root, path));
+
         return process;
     }
 
@@ -109,6 +114,7 @@ internal static class RipgrepTextSearch
         {
             using var document = JsonDocument.Parse(line);
             var documentRoot = document.RootElement;
+
             if (documentRoot.GetProperty("type").GetString() != "match")
                 return false;
 
@@ -116,12 +122,17 @@ internal static class RipgrepTextSearch
             var path = data.GetProperty("path").GetProperty("text").GetString();
             var text = data.GetProperty("lines").GetProperty("text").GetString();
             var lineNumber = data.GetProperty("line_number").GetInt32();
+
             if (string.IsNullOrWhiteSpace(path) || text is null)
                 return false;
 
-            var fullPath = Path.IsPathRooted(path)
-                ? Path.GetFullPath(path)
-                : Path.GetFullPath(Path.Combine(root, path));
+            var fullPath = Path.IsPathRooted(path) ?
+                Path.GetFullPath(path) :
+                Path.GetFullPath(Path.Combine(root, path));
+
+            if (!PathSafety.IsInsideRoot(root, fullPath))
+                return false;
+
             var matchIndex = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
             var snippet = TextSearchSnippet.Create(text, Math.Max(matchIndex, 0), query.Length);
 
@@ -130,6 +141,7 @@ internal static class RipgrepTextSearch
                 lineNumber,
                 snippet.Text,
                 snippet.Truncated);
+
             return true;
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException)
@@ -161,5 +173,3 @@ internal static class RipgrepTextSearch
         "node_modules"
     ];
 }
-
-internal readonly record struct TextSearchMatch(string File, int Line, string Text, bool TextTruncated);

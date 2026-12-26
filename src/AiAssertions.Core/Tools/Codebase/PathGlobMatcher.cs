@@ -15,6 +15,7 @@ internal static class PathGlobMatcher
 
         var normalizedGlob = glob.Replace('\\', '/').TrimStart('/');
         var regex = Patterns.GetOrAdd(normalizedGlob, CreateRegex);
+
         return regex.IsMatch(path.Replace('\\', '/'));
     }
 
@@ -26,25 +27,23 @@ internal static class PathGlobMatcher
         for (var index = 0; index < glob.Length; index++)
         {
             var character = glob[index];
+
             if (character == '*')
             {
                 if (index + 1 < glob.Length && glob[index + 1] == '*')
                 {
                     index++;
+
                     if (index + 1 < glob.Length && glob[index + 1] == '/')
                     {
                         index++;
                         expression.Append("(?:.*/)?");
                     }
                     else
-                    {
                         expression.Append(".*");
-                    }
                 }
                 else
-                {
                     expression.Append("[^/]*");
-                }
 
                 continue;
             }
@@ -54,6 +53,7 @@ internal static class PathGlobMatcher
 
         expression.Append('$');
         var options = RegexOptions.CultureInvariant;
+
         if (OperatingSystem.IsWindows())
             options |= RegexOptions.IgnoreCase;
 

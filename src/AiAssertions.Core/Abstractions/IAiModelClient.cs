@@ -3,23 +3,38 @@ using AiAssertions.Core.Models;
 namespace AiAssertions.Core.Abstractions;
 
 /// <summary>
-/// Represents a provider-neutral client capable of producing text responses from chat messages.
+/// Provides text and tool-aware generation for one configured model.
 /// </summary>
 public interface IAiModelClient
 {
     /// <summary>
-    /// Gets model configuration metadata that can be recorded before a request is sent.
+    /// Gets the combined input and output token window.
     /// </summary>
-    /// <remarks>
-    /// Custom clients may leave this property unimplemented when request metadata is unavailable.
-    /// </remarks>
+    int ContextWindowTokens { get; }
+
+    /// <summary>
+    /// Gets the optional per-request input cap.
+    /// </summary>
+    int? MaxInputTokens => null;
+
+    /// <summary>
+    /// Gets model configuration for execution traces.
+    /// </summary>
     AiModelRequestMetadata? RequestMetadata => null;
 
     /// <summary>
-    /// Sends a text request to the model and returns the generated response.
+    /// Generates a response. An empty tool list requests plain text.
     /// </summary>
-    /// <param name="request">The text request to send.</param>
-    /// <param name="cancellationToken">A token used to cancel the request.</param>
-    /// <returns>The model text response.</returns>
-    Task<AiTextResponse> GetResponseAsync(AiTextRequest request, CancellationToken cancellationToken = default);
+    /// <exception cref="ContextWindowExceededException">The provider rejected the request due to context size.</exception>
+    Task<AiModelResponse> GetResponseAsync(
+        AiModelRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Counts input tokens including tools, or returns null when unavailable.
+    /// </summary>
+    Task<AiRequestTokenCount?> CountTokensAsync(
+        AiModelRequest request,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<AiRequestTokenCount?>(null);
 }
