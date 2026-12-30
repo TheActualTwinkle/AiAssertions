@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>AiAssertions.DeltaReview</PackageId>
+    <Title>AiAssertions Delta Review</Title>
+    <Description>Check Git changes against natural-language requirements with AiAssertions.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AiAssertions\AiAssertions.csproj" />
+    <None Remove="$(MSBuildProjectDirectory)/../../README.md" />
+    <None Update="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

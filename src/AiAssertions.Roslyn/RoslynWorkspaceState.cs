@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using AiAssertions.Core.Tools.Abstractions;
 using Microsoft.Build.Locator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
@@ -43,7 +44,7 @@ internal sealed class RoslynWorkspaceState : IDisposable
     internal RoslynWorkspaceHealth Health { get; }
 
     internal static ValueTask<RoslynWorkspaceState> GetAsync(
-        AiAssertions.Core.Tools.Abstractions.ToolExecutionContext context,
+        ToolExecutionContext context,
         RoslynToolConfiguration configuration,
         CancellationToken cancellationToken) =>
         context.GetOrAddStateAsync(

@@ -17,8 +17,8 @@ internal static class CodebaseConversationCompactor
                                                    Preserve, in priority order:
                                                    1. Concrete counterexamples and verified facts, with exact relative file paths and line numbers.
                                                    2. Negative search results and what exact scope/query they cover.
-                                                   3. Which files and line ranges were inspected, whether pagination is complete, and the next page when incomplete.
-                                                   4. Commands, paths, symbols, configuration values, and relationships needed to continue reasoning.
+                                                   3. Reviewed and outstanding work, inspected files and line ranges, and exact continuation offsets for incomplete results.
+                                                   4. Commands, paths, identifiers, symbols, configuration values, and causal relationships needed to continue reasoning.
                                                    5. Unresolved questions and the most useful next checks.
 
                                                    Merge the previous checkpoint with the new history. Deduplicate repeated facts and repeated tool calls.
@@ -34,7 +34,8 @@ internal static class CodebaseConversationCompactor
         CodebaseAssertionOptions options,
         CodebaseContextBudget contextBudget,
         CancellationToken cancellationToken,
-        RequestSize? rejectedSize = null)
+        RequestSize? rejectedSize = null,
+        AssertionContextSelection? selection = null)
     {
         if (messages.Count <= 2 && checkpoint.Revision == 0)
             return messages.ToArray();
@@ -87,28 +88,36 @@ internal static class CodebaseConversationCompactor
         foreach (var retained in CheckpointVariants(candidate, options.MaxCompactedStateChars, mustReduce))
         {
             var request = BuildMessages(messages, recentStart, retained);
-            var size = await budget.MeasureAsync(request, cancellationToken).ConfigureAwait(false);
+            var fitted = await budget
+                .TryFitAsync(request, original, mustReduce ? options.MaxCompactedToolResultChars : null, cancellationToken)
+                .ConfigureAwait(false);
 
-            if (mustReduce && recentStart < messages.Count && budget.BlocksGeneration(size.Count))
-            {
-                request = await budget
-                    .FitAsync(request, options.MaxCompactedToolResultChars, cancellationToken)
-                    .ConfigureAwait(false);
-
-                if (request.Count <= 3 || request[2] != retained)
-                    continue;
-
-                size = await budget.MeasureAsync(request, cancellationToken).ConfigureAwait(false);
-            }
-
-            if (!size.IsSmallerThan(original) || budget.BlocksGeneration(size.Count))
+            if (fitted is null)
                 continue;
 
             checkpoint.Accept(candidate, retained);
             contextBudget.AcceptCompaction(budget);
 
-            return request;
+            return fitted;
         }
+
+        // Preserve the selected context whenever a smaller checkpoint suffices.
+        if (mustReduce && selection is not null)
+            foreach (var retained in CheckpointVariants(candidate, options.MaxCompactedStateChars, true))
+            {
+                var request = BuildMessages(messages, recentStart, retained);
+                var reduced = await selection
+                    .TryReduceAsync(request, budget, cancellationToken, (original, options.MaxCompactedToolResultChars))
+                    .ConfigureAwait(false);
+
+                if (reduced is null)
+                    continue;
+
+                checkpoint.Accept(candidate, retained);
+                contextBudget.AcceptCompaction(budget);
+
+                return reduced;
+            }
 
         return rejectedSize.HasValue ? [messages[0], messages[1]] : current;
     }
@@ -192,7 +201,7 @@ internal static class CodebaseConversationCompactor
         builder.AppendLine("Completed-call coverage ledger (deterministic):");
         builder.AppendLine(coverage);
         builder.AppendLine();
-        builder.AppendLine("Continue from this checkpoint. Do not repeat an exact completed call.");
+        builder.AppendLine("Continue from this checkpoint. Do not repeat an exact completed tool call unless the tool description explicitly permits it.");
         builder.AppendLine("If more detail is needed, narrow the search or read only the missing range.");
 
         return new AiChatMessage
@@ -829,7 +838,7 @@ internal static class CodebaseConversationCompactor
         builder.AppendLine("```json");
         builder.AppendLine(state);
         builder.AppendLine("```");
-        builder.AppendLine("Continue from this state. Do not repeat completed searches or file reads unless the earlier summary is insufficient.");
+        builder.AppendLine("Continue from this state. Do not repeat an exact completed tool call unless the tool description explicitly permits it.");
 
         return builder.ToString();
     }

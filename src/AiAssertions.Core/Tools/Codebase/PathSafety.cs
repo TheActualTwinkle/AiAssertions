@@ -64,6 +64,15 @@ internal static class PathSafety
         return resolved == fullPath || IsWithinDirectory(ResolvePhysicalPath(root), resolved);
     }
 
+    internal static string? FindRepositoryRoot(string root)
+    {
+        for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
+            if (Path.Exists(Path.Combine(directory.FullName, ".git")))
+                return directory.FullName;
+
+        return null;
+    }
+
     internal static string DiscoverRoot(string workingDirectory)
     {
         var directory = new DirectoryInfo(workingDirectory);

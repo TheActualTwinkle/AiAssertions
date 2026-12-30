@@ -264,7 +264,7 @@ public sealed class CodebaseToolsTests
         await using var context = new ToolExecutionContext(directory.Path, directory.Path);
 
         // Act.
-        var defaults = await SearchAsync(context, "files");
+        var defaults = (await SearchAsync(context, "files")).ToArray();
         var all = await SearchAsync(context, "files", includeIgnored: true);
 
         // Assert.

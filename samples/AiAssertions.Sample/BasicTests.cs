@@ -1,9 +1,8 @@
-using AiAssertions.DeepSeek;
-using AiAssertions.Roslyn;
+using AiAssertions.OpenAi;
 
 namespace AiAssertions.Sample;
 
-public sealed class DeepSeekTests
+public sealed class BasicTests
 {
     [Fact]
     public async Task Passwords_are_never_stored_or_logged_in_plain_text()
@@ -22,9 +21,7 @@ public sealed class DeepSeekTests
     public async Task Students_should_not_modify_their_own_marks()
     {
         // Arrange.
-        var agent = CreateAgentBuilder()
-            .WithTimeout(TimeSpan.FromMinutes(1))
-            .Build();
+        var agent = CreateAgentBuilder().Build();
 
         // Act.
         var result = await agent.VerifyThat("""
@@ -33,24 +30,22 @@ public sealed class DeepSeekTests
             """);
 
         // Assert.
-        // This example intentionally fails because the sample allows students to change their marks.
-        Assert.Equal(AiAssertionVerdict.Passed, result.Verdict);
+        Assert.Equal(AiAssertionVerdict.Passed, result.Verdict); // This assertion intentionally fails.
     }
 
     private static AiAssertionAgentBuilder CreateAgentBuilder()
     {
-        var apiKey = Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")
-            ?? throw new InvalidOperationException("Set DEEPSEEK_API_KEY before running DeepSeek sample tests.");
+        var apiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY")
+            ?? throw new InvalidOperationException("Set OPENAI_API_KEY before running the sample tests.");
 
         return AiAssertionAgent
-            .CreateBuilder(new DeepSeekClient
+            .CreateBuilder(new OpenAiClient
             {
                 ApiKey = apiKey,
-                Model = "deepseek-v4-pro",
-                ContextWindowTokens = 1_000_000
+                Model = "gpt-6.1-sol",
+                ContextWindowTokens = 1_050_000
             })
             .WithTimeout(TimeSpan.FromMinutes(3))
-            .WithRoslynTools()
             .WithExecutionTrace()
             .WithMinimumConfidence(0.75);
     }

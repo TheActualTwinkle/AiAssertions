@@ -125,6 +125,14 @@ public sealed class AiAssertionAgentBuilder
     {
         ArgumentNullException.ThrowIfNull(tools);
 
+        ValidateAdditionalTools(tools);
+        _tools.AddRange(tools);
+
+        return this;
+    }
+
+    private void ValidateAdditionalTools(IAiTool[] tools)
+    {
         var names = DefaultCodebaseTools
             .Create()
             .Concat(_tools)
@@ -133,16 +141,12 @@ public sealed class AiAssertionAgentBuilder
 
         foreach (var tool in tools)
         {
-            if (string.IsNullOrWhiteSpace(tool?.Name))
+            if (string.IsNullOrWhiteSpace(tool.Name))
                 throw new ArgumentException("Tools must have a name.", nameof(tools));
 
             if (!names.Add(tool.Name))
                 throw new ArgumentException($"A tool named '{tool.Name}' is already configured.", nameof(tools));
         }
-
-        _tools.AddRange(tools);
-
-        return this;
     }
 
     /// <summary>
@@ -183,6 +187,29 @@ public sealed class AiAssertionAgentBuilder
     /// </summary>
     public AiAssertionAgent Build()
     {
+        ValidateClient();
+
+        return new AiAssertionAgent(_client, _options, _tools.ToArray());
+    }
+
+    // Extensions that prepare evidence at build time need the same root for every subsequent check.
+    internal AiAssertionAgent BuildWithContext(
+        Func<CodebaseAssertionOptions, string, int, (CodebaseAssertionOptions Options, IAiTool[] Tools)> prepare)
+    {
+        ValidateClient();
+
+        var workingDirectory = _options.WorkingDirectory ?? Directory.GetCurrentDirectory();
+        var resolved = PathSafety.ResolveCodebaseRoot(workingDirectory, _options.CodebaseRoot);
+        var snapshot = _options with { WorkingDirectory = workingDirectory, ResolvedRoot = resolved };
+        var (options, tools) = prepare(snapshot, resolved.Root, _client.ContextWindowTokens);
+
+        ValidateAdditionalTools(tools);
+
+        return new AiAssertionAgent(_client, options, [.. _tools, .. tools]);
+    }
+
+    private void ValidateClient()
+    {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_client.ContextWindowTokens);
 
         if (_client.MaxInputTokens is <= 0)
@@ -190,8 +217,6 @@ public sealed class AiAssertionAgentBuilder
 
         if (_client is IProviderConfiguration provider)
             provider.Validate();
-
-        return new AiAssertionAgent(_client, _options, _tools.ToArray());
     }
 
     internal AiAssertionAgentBuilder IncludeSources(

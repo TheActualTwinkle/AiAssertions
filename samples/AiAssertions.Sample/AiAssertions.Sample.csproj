@@ -17,13 +17,14 @@
     </ItemGroup>
 
     <ItemGroup>
-      <ProjectReference Include="..\..\src\AiAssertions.DeepSeek\AiAssertions.DeepSeek.csproj" />
       <ProjectReference Include="..\..\src\AiAssertions.OpenAi\AiAssertions.OpenAi.csproj" />
       <ProjectReference Include="..\..\src\AiAssertions.Roslyn\AiAssertions.Roslyn.csproj" />
+      <ProjectReference Include="..\..\src\AiAssertions.DeltaReview\AiAssertions.DeltaReview.csproj" />
       <ProjectReference Include="..\..\src\AiAssertions\AiAssertions.csproj" />
     </ItemGroup>
 
     <ItemGroup>
+      <None Update="Deltas\*.patch" CopyToOutputDirectory="PreserveNewest" />
       <None Include="Requirements\**\*" CopyToOutputDirectory="PreserveNewest" />
       <None Include="SampleCode\**\*.cs" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>

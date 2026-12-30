@@ -11,6 +11,7 @@
     <Project Path="src/AiAssertions.Anthropic/AiAssertions.Anthropic.csproj" />
     <Project Path="src/AiAssertions.Core/AiAssertions.Core.csproj" />
     <Project Path="src/AiAssertions.DeepSeek/AiAssertions.DeepSeek.csproj" />
+    <Project Path="src/AiAssertions.DeltaReview/AiAssertions.DeltaReview.csproj" />
     <Project Path="src/AiAssertions.Gemini/AiAssertions.Gemini.csproj" />
     <Project Path="src/AiAssertions.Grok/AiAssertions.Grok.csproj" />
     <Project Path="src/AiAssertions.OpenAi/AiAssertions.OpenAi.csproj" />

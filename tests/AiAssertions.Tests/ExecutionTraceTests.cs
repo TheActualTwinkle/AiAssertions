@@ -1,5 +1,4 @@
 using System.Text.Json;
-using AiAssertions.Core.Abstractions;
 using AiAssertions.Core.Models;
 using FluentAssertions;
 using Xunit;
@@ -218,19 +217,6 @@ public sealed class ExecutionTraceTests
         finalVerdict.AppliedConfidenceThreshold.Should().BeNull();
         finalVerdict.Decision.Should().Be(AiAssertionFinalVerdictDecision.NoModelVerdict);
         finalVerdict.Reason.Should().Contain("Timed out");
-    }
-
-    private static AiRequestTokenCount CountCompactionInput(AiModelRequest request)
-    {
-        const int summaryTokens = 105;
-        const int tokensWithToolResult = 950;
-        const int normalTokens = 200;
-
-        var tokens = request.Tools.Count == 0 ?
-            summaryTokens :
-            request.Messages.Any(message => message.Role == "tool") ? tokensWithToolResult : normalTokens;
-
-        return new AiRequestTokenCount { TotalTokens = tokens, IsEstimate = false };
     }
 
     private static AiModelResponse VerdictResponse() =>

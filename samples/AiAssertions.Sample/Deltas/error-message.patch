@@ -1,0 +1,12 @@
+diff --git a/samples/AiAssertions.Sample/SampleCode/Orders/Ordering/Order.cs b/samples/AiAssertions.Sample/SampleCode/Orders/Ordering/Order.cs
+--- a/samples/AiAssertions.Sample/SampleCode/Orders/Ordering/Order.cs
++++ b/samples/AiAssertions.Sample/SampleCode/Orders/Ordering/Order.cs
+@@ -5,7 +5,7 @@
+     public Order(int itemCount)
+     {
+         if (itemCount < 1)
+-            throw new ArgumentOutOfRangeException(nameof(itemCount), "Item count must be positive.");
++            throw new ArgumentOutOfRangeException(nameof(itemCount), "An order must contain at least one item.");
+
+         ItemCount = itemCount;
+     }

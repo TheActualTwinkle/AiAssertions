@@ -1,3 +1,5 @@
+using AiAssertions.Core.Assertions;
+
 namespace AiAssertions.Core.Agent;
 
 internal sealed record CodebaseAssertionOptions
@@ -29,4 +31,19 @@ internal sealed record CodebaseAssertionOptions
     public IReadOnlyList<string> IncludedPaths { get; init; } = [];
 
     public Func<string, CancellationToken, bool>? SourceFilter { get; init; }
+
+    internal string SystemPrompt { get; private init; } = DefaultSystemPrompt.Text;
+
+    internal AgentResult? PrecomputedResult { get; init; }
+
+    internal IReadOnlyList<AssertionContextVariant> ContextVariants { get; init; } = [];
+
+    internal (string Root, string? DiscoveredRoot)? ResolvedRoot { get; init; }
+
+    internal CodebaseAssertionOptions WithSystemPrompt(string prompt)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
+
+        return this with { SystemPrompt = prompt };
+    }
 }

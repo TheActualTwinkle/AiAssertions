@@ -11,7 +11,7 @@ internal sealed class GitIgnoreMatcher
 
     internal static GitIgnoreMatcher Load(string root, string? discoveredRoot)
     {
-        var baseDirectory = FindRepositoryRoot(root) ?? discoveredRoot ?? root;
+        var baseDirectory = PathSafety.FindRepositoryRoot(root) ?? discoveredRoot ?? root;
         var matcher = new GitIgnoreMatcher(baseDirectory);
 
         // Only consult ancestor ignore files. File discovery stays inside the selected root.
@@ -81,15 +81,6 @@ internal sealed class GitIgnoreMatcher
         _ignoredDirectories.Add(directory, ignored);
 
         return ignored;
-    }
-
-    private static string? FindRepositoryRoot(string root)
-    {
-        for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
-            if (Path.Exists(Path.Combine(directory.FullName, ".git")))
-                return directory.FullName;
-
-        return null;
     }
 
     private void LoadRules(string path)

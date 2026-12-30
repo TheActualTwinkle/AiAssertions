@@ -257,4 +257,6 @@ See [Custom models docs](docs/CUSTOM_MODELS.md) to implement your own client.
 
 ## Sample
 
-The [sample test project](samples/AiAssertions.Sample) contains both passing and intentionally failing tests.
+- [BasicTests](samples/AiAssertions.Sample/BasicTests.cs) demonstrates basic requirement checks.
+- [RoslynTests](samples/AiAssertions.Sample/RoslynTests.cs) uses Roslyn for semantic code analysis.
+- [DeltaReviewTests](samples/AiAssertions.Sample/DeltaReviewTests.cs) checks whether a patch (`git diff`) introduces a requirement violation.

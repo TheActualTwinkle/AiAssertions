@@ -6,8 +6,14 @@ namespace AiAssertions.Core.Agent;
 /// <summary>
 /// Tracks the exact prefix sent by one check. Summaries never update its usage.
 /// </summary>
-internal sealed class CodebaseContextBudget(IAiModelClient client, IReadOnlyList<AiToolDefinition> tools)
+internal sealed class CodebaseContextBudget(
+    IAiModelClient client,
+    IReadOnlyList<AiToolDefinition> tools,
+    bool enforceEstimatedBudget = false)
 {
+    // Keep the system prompt, the requirement with its context, and the checkpoint together.
+    private const int CheckpointPrefixLength = 3;
+
     private AiToolDefinition[] _definitions = tools.ToArray();
     private int _toolTokens = RequestTokenEstimator.EstimateTools(tools);
     private IReadOnlyList<AiChatMessage>? _sent;
@@ -48,7 +54,7 @@ internal sealed class CodebaseContextBudget(IAiModelClient client, IReadOnlyList
         _sent is not null && messages.Count >= _sent.Count && messages.Take(_sent.Count).SequenceEqual(_sent);
 
     internal CodebaseContextBudget CreateIndependent() =>
-        new(client, tools);
+        new(client, tools, enforceEstimatedBudget);
 
     internal void AcceptCompaction(CodebaseContextBudget candidate)
     {
@@ -58,13 +64,13 @@ internal sealed class CodebaseContextBudget(IAiModelClient client, IReadOnlyList
 
     internal bool BlocksGeneration(AiRequestTokenCount count) =>
         count.TotalTokens > client.MaxInputTokens ||
-        !count.IsEstimate && count.TotalTokens > MaxInputTokens;
+        (enforceEstimatedBudget || !count.IsEstimate) && count.TotalTokens > MaxInputTokens;
 
     internal async Task<RequestSize> MeasureAsync(
         IReadOnlyList<AiChatMessage> messages,
         CancellationToken cancellationToken)
     {
-        // Usage-based deltas and full local estimates cannot be compared across compaction.
+        // Incremental usage counts and full local estimates cannot be compared across compaction.
         var count = await CountAsync(messages, true, cancellationToken, checkProvider: true).ConfigureAwait(false);
         var localTokens = (long)RequestTokenEstimator.EstimateMessages(messages) + _toolTokens;
 
@@ -133,22 +139,46 @@ internal sealed class CodebaseContextBudget(IAiModelClient client, IReadOnlyList
         return _measurement.Count;
     }
 
-    internal async Task<IReadOnlyList<AiChatMessage>> FitAsync(
+    internal async Task<IReadOnlyList<AiChatMessage>?> TryFitAsync(
+        IReadOnlyList<AiChatMessage> messages,
+        RequestSize original,
+        int? maxToolResultChars,
+        CancellationToken cancellationToken,
+        RequestSize? previousContext = null)
+    {
+        var size = await MeasureAsync(messages, cancellationToken).ConfigureAwait(false);
+
+        // Compare representations with identical history before trimming any tool results.
+        if (previousContext is { } previous && !size.IsSmallerThan(previous))
+            return null;
+
+        if (maxToolResultChars is { } limit && messages.Count > CheckpointPrefixLength && BlocksGeneration(size.Count))
+        {
+            var checkpoint = messages[2];
+            messages = await FitAsync(messages, limit, cancellationToken).ConfigureAwait(false);
+
+            if (messages.Count <= CheckpointPrefixLength || messages[2] != checkpoint)
+                return null;
+
+            size = await MeasureAsync(messages, cancellationToken).ConfigureAwait(false);
+        }
+
+        return size.IsSmallerThan(original) && !BlocksGeneration(size.Count) ? messages : null;
+    }
+
+    private async Task<IReadOnlyList<AiChatMessage>> FitAsync(
         IReadOnlyList<AiChatMessage> messages,
         int maxToolResultChars,
         CancellationToken cancellationToken)
     {
-        // The system prompt, requirement and selected evidence must survive together.
-        const int protectedCount = 3;
-
-        for (var attempt = 0; attempt < 8 && messages.Count > protectedCount; attempt++)
+        for (var attempt = 0; attempt < 8 && messages.Count > CheckpointPrefixLength; attempt++)
         {
             var count = await CountAsync(messages, true, cancellationToken).ConfigureAwait(false);
 
             if (count.TotalTokens <= MaxInputTokens)
                 break;
 
-            var mandatory = messages.Take(protectedCount).ToArray();
+            var mandatory = messages.Take(CheckpointPrefixLength).ToArray();
             var mandatoryCount = await CountAsync(mandatory, true, cancellationToken).ConfigureAwait(false);
 
             if (mandatoryCount.TotalTokens >= MaxInputTokens)
@@ -166,7 +196,7 @@ internal sealed class CodebaseContextBudget(IAiModelClient client, IReadOnlyList
                 messages,
                 target,
                 maxToolResultChars,
-                protectedCount);
+                CheckpointPrefixLength);
 
             if (fitted.SequenceEqual(messages))
                 break;

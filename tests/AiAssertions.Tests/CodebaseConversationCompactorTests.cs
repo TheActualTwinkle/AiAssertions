@@ -151,6 +151,25 @@ public sealed class CodebaseConversationCompactorTests
     }
 
     [Fact]
+    public async Task Unknown_tools_keep_their_arguments_and_both_ends_of_the_result_in_the_coverage_ledger()
+    {
+        // Arrange.
+        var client = CreateSummaryClient("");
+        var content = $$"""{"start":10,"text":"{{new string('x', 18_000)}}","next_offset":20}""";
+        var messages = ToolTurn(content, "policy.cs", "inspect_policy");
+
+        // Act.
+        var result = await CompactAsync(messages, client);
+
+        // Assert.
+        var checkpoint = GetCheckpoint(result).Content;
+        checkpoint.Should().Contain("Deterministic fallback summary")
+            .And.Contain("""inspect_policy {"path":"policy.cs"}: {"start":10""")
+            .And.Contain("middle omitted by checkpoint budget")
+            .And.Contain("\"next_offset\":20}");
+    }
+
+    [Fact]
     public async Task Summary_requests_fit_the_input_limit()
     {
         // Arrange.
@@ -366,7 +385,10 @@ public sealed class CodebaseConversationCompactorTests
             Content = content
         };
 
-    private static IReadOnlyList<AiChatMessage> ToolTurn(string content, string path = "file.txt") =>
+    private static IReadOnlyList<AiChatMessage> ToolTurn(
+        string content,
+        string path = "file.txt",
+        string tool = "read_file") =>
     [
         Message("system", "s"),
         Message("user", "u"),
@@ -379,7 +401,7 @@ public sealed class CodebaseConversationCompactorTests
                 new AiToolCall
                 {
                     Id = "call-1",
-                    Name = "read_file",
+                    Name = tool,
                     ArgumentsJson = $$"""{"path":"{{path}}"}"""
                 }
             ]

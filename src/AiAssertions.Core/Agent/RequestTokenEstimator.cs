@@ -22,6 +22,9 @@ internal static class RequestTokenEstimator
     // covers the observed gap between visible tool messages and metered prompt growth.
     private const int ToolTurnAllowance = 384;
 
+    internal static int EstimateText(string text) =>
+        EstimateBytes(TextSize(text));
+
     internal static int EstimateTools(IReadOnlyList<AiToolDefinition> definitions)
     {
         var tokens = 0;

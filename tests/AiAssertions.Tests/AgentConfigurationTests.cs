@@ -1,5 +1,6 @@
 using AiAssertions.Core.Models;
 using AiAssertions.DeepSeek;
+using AiAssertions.DeltaReview;
 using AiAssertions.Roslyn;
 using FluentAssertions;
 using Xunit;
@@ -8,6 +9,24 @@ namespace AiAssertions.Tests;
 
 public sealed class AgentConfigurationTests
 {
+    [Fact]
+    public void System_prompt_replacement_is_internal()
+    {
+        // Arrange.
+        var assemblies = new[]
+        {
+            typeof(AiAssertionAgentBuilder).Assembly,
+            typeof(AiModelRequest).Assembly,
+            typeof(DeltaReviewOptions).Assembly
+        };
+
+        // Act.
+        var methods = assemblies.SelectMany(assembly => assembly.GetExportedTypes()).SelectMany(type => type.GetMethods());
+
+        // Assert.
+        methods.Should().NotContain(method => method.Name == "WithSystemPrompt");
+    }
+
     [Fact]
     public async Task Built_agents_preserve_their_original_configuration()
     {
